@@ -25,7 +25,7 @@ jobs:
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
             bc bison flex libssl-dev libelf-dev libncurses-dev \
             device-tree-compiler cpio xz-utils zstd python3 git \
-            mmdebstrap qemu-user-static binfmt-support rsync
+            mmdebstrap rsync
 
       - name: Fetch reference repos and Linux v6.12.114
         run: |
@@ -127,7 +127,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            mmdebstrap qemu-user-static binfmt-support e2fsprogs zstd xz-utils
+            mmdebstrap qemu-user-binfmt e2fsprogs zstd xz-utils
 
       - name: Build Debian 13 ARM64 Wayland/Panfrost rootfs
         run: |
