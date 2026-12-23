@@ -1,5 +1,5 @@
 #!/bin/sh
-# Minimal embedded ARM64 initramfs for SM-T810 Debian ARM64 (v5)
+# Minimal embedded ARM64 initramfs for SM-T810 Debian ARM64 (v6)
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
@@ -75,7 +75,7 @@ fail_and_reboot() {
     while true; do sleep 60; done
 }
 
-log "starting SM-T810 Debian ARM64 initramfs v5"
+log "starting SM-T810 Debian ARM64 initramfs v6"
 
 # Find USERDATA partition (normally /dev/mmcblk0p22 on SM-T810)
 DATA_DEV=""
@@ -129,7 +129,7 @@ LINUX_DIR="/run/t810/userdata/media/0/linux"
 [ -d "$LINUX_DIR" ] || LINUX_DIR="/run/t810/userdata/linux"
 if [ -d "$LINUX_DIR" ]; then
     INIT_LOG="$LINUX_DIR/init.log"
-    echo "=== boot init v5 ===" > "$INIT_LOG" 2>/dev/null || true
+    echo "=== boot init v6 ===" > "$INIT_LOG" 2>/dev/null || true
 fi
 
 # 1. Set display brightness to ~75% immediately (ANA38401 boots very dim)
@@ -159,24 +159,55 @@ if [ -n "$KREL" ] && [ -f "$MOD_TGZ" ] && [ ! -f "/newroot/lib/modules/$KREL/.t8
     fi
 fi
 
-# 3. Copy staged SM-T810 vendor firmware (Wi-Fi, BT, MFC) into rootfs
+# 3. Copy staged SM-T810 Wi-Fi/BT/MFC firmware into rootfs (always refresh brcmfmac4358-pcie.bin)
 VF_SRC="$LINUX_DIR/vendor-firmware"
-if [ -d "$VF_SRC/brcm" ] && [ ! -s /newroot/lib/firmware/brcm/brcmfmac4358-pcie.bin ]; then
+if [ -d "$VF_SRC/brcm" ]; then
     mkdir -p /newroot/lib/firmware/brcm
-    cp -f "$VF_SRC/brcm/"* /newroot/lib/firmware/brcm/ 2>/dev/null || true
-    [ -f "$VF_SRC/s5p-mfc-v8.fw" ] && cp -f "$VF_SRC/s5p-mfc-v8.fw" /newroot/lib/firmware/ 2>/dev/null || true
-    log "installed SM-T810 vendor firmware (Wi-Fi/BT/MFC)"
+    if [ -s "$VF_SRC/brcm/brcmfmac4358-pcie.bin" ]; then
+        cp -f "$VF_SRC/brcm/brcmfmac4358-pcie.bin" /newroot/lib/firmware/brcm/brcmfmac4358-pcie.bin 2>/dev/null || true
+    fi
+    for f in BCM4358A3.hcd BCM.samsung,gts210wifi.hcd; do
+        [ -s "$VF_SRC/brcm/$f" ] && [ ! -s "/newroot/lib/firmware/brcm/$f" ] && cp -f "$VF_SRC/brcm/$f" "/newroot/lib/firmware/brcm/$f" 2>/dev/null || true
+    done
+    for f in brcmfmac4358-pcie.txt brcmfmac4358-pcie.samsung,gts210wifi.txt; do
+        if [ -s "$VF_SRC/brcm/$f" ]; then
+            sed 's/^macaddr=.*/# macaddr stripped/' "$VF_SRC/brcm/$f" > "/newroot/lib/firmware/brcm/$f" 2>/dev/null || true
+        fi
+    done
+    chmod 644 /newroot/lib/firmware/brcm/* 2>/dev/null || true
+    [ -f "$VF_SRC/s5p-mfc-v8.fw" ] && [ ! -s /newroot/lib/firmware/s5p-mfc-v8.fw ] && cp -f "$VF_SRC/s5p-mfc-v8.fw" /newroot/lib/firmware/ 2>/dev/null || true
+    log "synced SM-T810 Wi-Fi/BT/MFC firmware"
 fi
 
-# 4. Stage SSH public key for passwordless tablet@172.16.42.1 login
-if [ -s "$LINUX_DIR/authorized_keys" ] && [ -d /newroot/home/tablet ]; then
-    mkdir -p /newroot/home/tablet/.ssh
-    cp -f "$LINUX_DIR/authorized_keys" /newroot/home/tablet/.ssh/authorized_keys
-    chmod 700 /newroot/home/tablet/.ssh
-    chmod 600 /newroot/home/tablet/.ssh/authorized_keys
-    chown -R 1000:1000 /newroot/home/tablet/.ssh
-    log "installed SSH authorized_keys for tablet"
+# 4. Stage SSH public key for tablet & root + NOPASSWD sudo + /etc/hosts
+if [ -s "$LINUX_DIR/authorized_keys" ]; then
+    if [ -d /newroot/home/tablet ]; then
+        mkdir -p /newroot/home/tablet/.ssh
+        cp -f "$LINUX_DIR/authorized_keys" /newroot/home/tablet/.ssh/authorized_keys
+        chmod 700 /newroot/home/tablet/.ssh
+        chmod 600 /newroot/home/tablet/.ssh/authorized_keys
+        chown -R 1000:1000 /newroot/home/tablet/.ssh
+    fi
+    mkdir -p /newroot/root/.ssh
+    cp -f "$LINUX_DIR/authorized_keys" /newroot/root/.ssh/authorized_keys
+    chmod 700 /newroot/root/.ssh
+    chmod 600 /newroot/root/.ssh/authorized_keys
+    chown -R 0:0 /newroot/root/.ssh
+    log "installed SSH authorized_keys for tablet and root"
 fi
+
+mkdir -p /newroot/etc/sudoers.d
+cat > /newroot/etc/sudoers.d/tablet <<'SUDO_EOF'
+tablet ALL=(ALL) NOPASSWD:ALL
+SUDO_EOF
+chmod 440 /newroot/etc/sudoers.d/tablet
+chown 0:0 /newroot/etc/sudoers.d/tablet
+
+cat > /newroot/etc/hosts <<'HOSTS_EOF'
+127.0.0.1 localhost sm-t810
+127.0.1.1 sm-t810
+::1 localhost ip6-localhost ip6-loopback
+HOSTS_EOF
 
 # 5. Fix watchdog ping cadence (<32s Exynos 5433 HW limit), disable lid/idle suspend,
 #    unmask getty@tty1 and temporarily mask greetd so console stays bright until SSH is live
@@ -197,10 +228,13 @@ IdleAction=ignore
 LOGIND_EOF
 
 if [ -d /newroot/etc/systemd/system ]; then
-    rm -f /newroot/etc/systemd/system/getty@tty1.service
-    for unit in suspend.target sleep.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target greetd.service; do
+    for unit in suspend.target sleep.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target; do
         ln -sf /dev/null "/newroot/etc/systemd/system/$unit"
     done
+    if [ ! -f /newroot/etc/t810-lxqt-ready ]; then
+        rm -f /newroot/etc/systemd/system/getty@tty1.service
+        ln -sf /dev/null /newroot/etc/systemd/system/greetd.service
+    fi
 fi
 
 # 6. NetworkManager drop-ins (unmanage USB RNDIS, preserve Wi-Fi MAC, disable PMF, powersave)

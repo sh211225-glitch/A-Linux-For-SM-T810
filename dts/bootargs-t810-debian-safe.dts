@@ -8,7 +8,7 @@
     fragment@0 {
         target-path = "/chosen";
         __overlay__ {
-            bootargs = "console=sec_log sec_log=0x200000@0x26000000 console=tty0 loglevel=4 printk.devkmsg=on clk_ignore_unused pd_ignore_unused panic=10 s3c2410_wdt.tmr_atboot=1 watchdog.handle_boot_enabled=1 watchdog.open_timeout=120 exynos5433_asv.safe=1 cpuidle_exynos5433.enable=1 smp_exynos5433.hotplug=1 workqueue.power_efficient=1";
+            bootargs = "console=sec_log sec_log=0x200000@0x26000000 console=tty0 loglevel=4 printk.devkmsg=on clk_ignore_unused pd_ignore_unused panic=10 s3c2410_wdt.tmr_atboot=1 watchdog.handle_boot_enabled=1 watchdog.open_timeout=120 cpuidle_exynos5433.enable=1 smp_exynos5433.hotplug=1 workqueue.power_efficient=1";
         };
     };
 };

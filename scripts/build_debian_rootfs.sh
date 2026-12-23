@@ -43,7 +43,7 @@ mount --bind /sys "$MNT/sys"
 
 echo "sm-t810" > "$MNT/etc/hostname"
 cat > "$MNT/etc/hosts" <<'EOF'
-127.0.0.1 localhost
+127.0.0.1 localhost sm-t810
 127.0.1.1 sm-t810
 ::1 localhost ip6-localhost ip6-loopback
 EOF
