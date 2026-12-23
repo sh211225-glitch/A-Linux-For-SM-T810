@@ -1,4 +1,4 @@
-From ee0f6ed2acc623edaf1ff732dedf4b3ce1cce3b2 Mon Sep 17 00:00:00 2001
+From 65a8b4e792b5cf0a9ddc607fae8fdc85b42343ac Mon Sep 17 00:00:00 2001
 From: SM-T810 <t810@local>
 Date: Thu, 24 Dec 2026 00:27:50 +0300
 Subject: [PATCH] soc: samsung: exynos5433: Group-7 ASV tables and guard
@@ -8,14 +8,15 @@ Switch the SM-T810 CPU and G3D OPP tables to Samsung v3 Group-7 values for this 
  .../exynos5433-gts210wifi-cpufreq.dtsi        | 89 ++++++++++---------
  .../samsung/exynos5433-gts210wifi-gpu.dtsi    | 28 +++---
  .../dts/samsung/exynos5433-gts210wifi.dts     |  2 +-
+ .../boot/dts/exynos/exynos5433-gts210wifi.dts |  7 +-
  drivers/soc/samsung/Kconfig                   |  7 +-
  .../soc/samsung/exynos5433-asv-guard-test.c   | 44 ++++-----
  drivers/soc/samsung/exynos5433-asv-guard.h    | 24 ++---
  drivers/soc/samsung/exynos5433-atlas-asv.c    | 16 ++--
- 7 files changed, 109 insertions(+), 101 deletions(-)
+ 8 files changed, 115 insertions(+), 102 deletions(-)
 
 diff --git a/arch/arm/boot/dts/samsung/exynos5433-gts210wifi-cpufreq.dtsi b/arch/arm/boot/dts/samsung/exynos5433-gts210wifi-cpufreq.dtsi
-index f6812a6..0394d8a 100644
+index f6812a6..e1686b9 100644
 --- a/arch/arm/boot/dts/samsung/exynos5433-gts210wifi-cpufreq.dtsi
 +++ b/arch/arm/boot/dts/samsung/exynos5433-gts210wifi-cpufreq.dtsi
 @@ -11,11 +11,14 @@
@@ -32,8 +33,8 @@ index f6812a6..0394d8a 100644
 + * this unit's fuses.  They are Samsung's v3 Group-7 table (ASV-STUDY.md
 + * R2.2), plus the stock NEON workaround (+25 mV on the A57 at 800 and
 + * 900 MHz) and with no cold margin for now.  The SoC dtsi's tables are far
-+ * below them at the same clock, so they are deleted, and no OPP above this
-+ * stage's cap exists at all.  These tables must not go to another unit
++ * below them at the same clock, so they are deleted, and no OPP beyond this
++ * table exists at all.  These tables must not go to another unit
 + * unchanged (risk 9).
   *
   * A53 (cpu0-3, vdd_kfc on BUCK3): 400 MHz to 1.2 GHz. 700 MHz is left out:
@@ -306,6 +307,24 @@ index c452938..6eb8ac1 100644
   *   Ver : 8", "[G3D] DEVFREQ: ...Khz, ABB 8" at all eight levels), so
   *   stock takes abb_table_g3d_v3 (asv-exynos5433_cal.c:443-449), which is
   *   8 at every frequency and group (mach/asv-exynos5433.h:344-355).  Table
+diff --git a/arch/arm64/boot/dts/exynos/exynos5433-gts210wifi.dts b/arch/arm64/boot/dts/exynos/exynos5433-gts210wifi.dts
+index 238b6f9..c5f8237 100644
+--- a/arch/arm64/boot/dts/exynos/exynos5433-gts210wifi.dts
++++ b/arch/arm64/boot/dts/exynos/exynos5433-gts210wifi.dts
+@@ -10,7 +10,12 @@
+ /dts-v1/;
+ #include <arm/samsung/exynos5433-gts210wifi.dts>
+ #include "exynos5433-gts210wifi-smp.dtsi"
+-#include "exynos5433-gts210wifi-stage1.dtsi"
++/*
++ * The Group-7 tables in the board file use all eight A57 levels and their
++ * original 8-level cooling maps.  The 64-bit stage-1 cap
++ * (exynos5433-gts210wifi-stage1.dtsi, A57 at 1.2 GHz at most) is intentionally
++ * not included so its OPP deletions and 5-level cooling maps do not apply.
++ */
+ #include "exynos5433-gts210wifi-no-sysmmu.dtsi"
+ #include "exynos5433-gts210wifi-eas.dtsi"
+ #include "exynos5433-gts210wifi-otg.dtsi"
 diff --git a/drivers/soc/samsung/Kconfig b/drivers/soc/samsung/Kconfig
 index adc2d72..e49f109 100644
 --- a/drivers/soc/samsung/Kconfig
