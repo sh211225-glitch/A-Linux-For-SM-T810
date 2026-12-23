@@ -77,6 +77,8 @@ jobs:
           done
           cp "$GITHUB_WORKSPACE/initramfs/init" "$GITHUB_WORKSPACE/work/initramfs-root/init"
           chmod 755 "$GITHUB_WORKSPACE/work/initramfs-root/init"
+          cp "$GITHUB_WORKSPACE/scripts/sm-t810-power" "$GITHUB_WORKSPACE/work/initramfs-root/sm-t810-power"
+          chmod 755 "$GITHUB_WORKSPACE/work/initramfs-root/sm-t810-power"
 
       - name: Configure and build Linux 6.12 ARM64 kernel
         run: |

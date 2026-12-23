@@ -231,10 +231,43 @@ if [ -d /newroot/etc/systemd/system ]; then
     for unit in suspend.target sleep.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target; do
         ln -sf /dev/null "/newroot/etc/systemd/system/$unit"
     done
-    if [ ! -f /newroot/etc/t810-lxqt-ready ]; then
-        rm -f /newroot/etc/systemd/system/getty@tty1.service
-        ln -sf /dev/null /newroot/etc/systemd/system/greetd.service
+    # LXQt owns VT1 through greetd; keep getty@tty1 masked and never leave a stale greetd mask.
+    ln -sf /dev/null /newroot/etc/systemd/system/getty@tty1.service
+    if [ -L /newroot/etc/systemd/system/greetd.service ] && [ "$(readlink /newroot/etc/systemd/system/greetd.service)" = "/dev/null" ]; then
+        rm -f /newroot/etc/systemd/system/greetd.service
     fi
+fi
+
+# Allow user tablet to adjust backlight without root (video group).
+mkdir -p /newroot/etc/udev/rules.d
+cat > /newroot/etc/udev/rules.d/91-t810-backlight-perms.rules <<'BLPERM_EOF'
+ACTION=="add", SUBSYSTEM=="backlight", RUN+="/bin/sh -c 'chgrp video /sys/class/backlight/%k/brightness; chmod 0664 /sys/class/backlight/%k/brightness'"
+BLPERM_EOF
+
+# Install/update sm-t810-power from the embedded initramfs copy.
+if [ -f /sm-t810-power ]; then
+    mkdir -p /newroot/usr/local/bin
+    cp -f /sm-t810-power /newroot/usr/local/bin/sm-t810-power
+    chmod 755 /newroot/usr/local/bin/sm-t810-power
+    chown 0:0 /newroot/usr/local/bin/sm-t810-power
+fi
+if [ -x /newroot/usr/local/bin/sm-t810-power ]; then
+    mkdir -p /newroot/etc/systemd/system/multi-user.target.wants
+    cat > /newroot/etc/systemd/system/sm-t810-power.service <<'POWER_SVC_EOF'
+[Unit]
+Description=SM-T810 AC/battery profiles and thermal guard
+After=local-fs.target systemd-udev-trigger.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sm-t810-power daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+POWER_SVC_EOF
+    ln -sf ../sm-t810-power.service /newroot/etc/systemd/system/multi-user.target.wants/sm-t810-power.service
 fi
 
 # 6. NetworkManager drop-ins (unmanage USB RNDIS, preserve Wi-Fi MAC, disable PMF, powersave)
@@ -479,28 +512,50 @@ RestartSec=2
 WantedBy=multi-user.target
 MARK_EOF
 
-# 10. greetd auto-login into dbus-run-session labwc + initial autostart
-mkdir -p /newroot/etc/greetd
+# 10. greetd auto-login into LXQt on labwc (Wayland) + autostart
+mkdir -p /newroot/usr/local/bin /newroot/etc/greetd
+cat > /newroot/usr/local/bin/t810-lxqt-wayland <<'LXQT_WRAPPER_EOF'
+#!/bin/sh
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=LXQt
+export QT_QPA_PLATFORM=wayland
+export MOZ_ENABLE_WAYLAND=1
+export GDK_BACKEND=wayland
+export WLR_NO_HARDWARE_CURSORS=1
+exec dbus-run-session labwc
+LXQT_WRAPPER_EOF
+chmod 755 /newroot/usr/local/bin/t810-lxqt-wayland
+chown 0:0 /newroot/usr/local/bin/t810-lxqt-wayland
+
 cat > /newroot/etc/greetd/config.toml <<'GREETD_EOF'
 [terminal]
 vt = 1
 
 [default_session]
-command = "dbus-run-session labwc"
+command = "/usr/local/bin/t810-lxqt-wayland"
 user = "tablet"
 GREETD_EOF
+: > /newroot/etc/t810-lxqt-ready
 
 if [ -d /newroot/home/tablet ]; then
-    mkdir -p /newroot/home/tablet/.config/labwc
-    if [ ! -f /newroot/home/tablet/.config/labwc/.t810_v4 ]; then
-        cat > /newroot/home/tablet/.config/labwc/autostart <<'AUTO_EOF'
-waybar &
-wvkbd-mobintl -L 260 &
-foot &
+    mkdir -p /newroot/home/tablet/.config/labwc /newroot/home/tablet/Desktop /newroot/home/tablet/.local/share/applications
+    cat > /newroot/home/tablet/.config/labwc/autostart <<'AUTO_EOF'
+wlr-randr --output DSI-1 --scale 1.5 &
+lxqt-panel &
+pcmanfm-qt --desktop &
 AUTO_EOF
-        touch /newroot/home/tablet/.config/labwc/.t810_v4
-        chown -R 1000:1000 /newroot/home/tablet/.config
-    fi
+    touch /newroot/home/tablet/.config/labwc/.t810_lxqt_v1
+    cat > /newroot/home/tablet/Desktop/keyboard.desktop <<'KBD_EOF'
+[Desktop Entry]
+Type=Application
+Name=On-Screen Keyboard
+Exec=sm-t810-power keyboard toggle
+Icon=input-keyboard
+Terminal=false
+KBD_EOF
+    cp -f /newroot/home/tablet/Desktop/keyboard.desktop /newroot/home/tablet/.local/share/applications/t810-keyboard.desktop
+    chmod 755 /newroot/home/tablet/Desktop/keyboard.desktop
+    chown -R 1000:1000 /newroot/home/tablet/.config /newroot/home/tablet/Desktop /newroot/home/tablet/.local
 fi
 
 sync

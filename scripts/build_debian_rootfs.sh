@@ -4,6 +4,7 @@ set -euo pipefail
 MODULES_TAR="${1:?usage: build_debian_rootfs.sh <modules.tar.xz> <kernel.release> <out_dir>}"
 KERNEL_RELEASE="$(tr -d '\r\n' < "${2:?}")"
 OUT_DIR="${3:?}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$OUT_DIR"
 
 IMG="$OUT_DIR/debian-arm64.img"
@@ -26,7 +27,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,labwc,waybar,foot,fuzzel,wvkbd,wl-clipboard,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,brightnessctl"
+PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,labwc,lxqt-session,lxqt-panel,lxqt-config,lxqt-runner,lxqt-policykit,lxqt-qtplugin,lxqt-sudo,lxqt-themes,lxqt-system-theme,pcmanfm-qt,qterminal,featherpad,pavucontrol-qt,qt6-wayland,waybar,foot,fuzzel,wvkbd,wlr-randr,wl-clipboard,stress-ng,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,brightnessctl"
 
 echo ">>> Running mmdebstrap for Debian 13 (Trixie) arm64"
 mmdebstrap --arch=arm64 --variant=minbase \
@@ -169,15 +170,51 @@ PasswordAuthentication yes
 PermitRootLogin no
 EOF
 
-# greetd auto-login into labwc Wayland session
-mkdir -p "$MNT/etc/greetd"
+# greetd auto-login into LXQt on labwc (Wayland)
+mkdir -p "$MNT/usr/local/bin" "$MNT/etc/greetd"
+cat > "$MNT/usr/local/bin/t810-lxqt-wayland" <<'EOF'
+#!/bin/sh
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=LXQt
+export QT_QPA_PLATFORM=wayland
+export MOZ_ENABLE_WAYLAND=1
+export GDK_BACKEND=wayland
+export WLR_NO_HARDWARE_CURSORS=1
+exec dbus-run-session labwc
+EOF
+chmod 755 "$MNT/usr/local/bin/t810-lxqt-wayland"
+
 cat > "$MNT/etc/greetd/config.toml" <<'EOF'
 [terminal]
 vt = 1
 
 [default_session]
-command = "dbus-run-session labwc"
+command = "/usr/local/bin/t810-lxqt-wayland"
 user = "tablet"
+EOF
+: > "$MNT/etc/t810-lxqt-ready"
+
+# Let tablet (video group) adjust backlight without root.
+mkdir -p "$MNT/etc/udev/rules.d"
+cat > "$MNT/etc/udev/rules.d/91-t810-backlight-perms.rules" <<'EOF'
+ACTION=="add", SUBSYSTEM=="backlight", RUN+="/bin/sh -c 'chgrp video /sys/class/backlight/%k/brightness; chmod 0664 /sys/class/backlight/%k/brightness'"
+EOF
+
+# Power/thermal/brightness/audio/keyboard helper + daemon
+install -m 755 "$SCRIPT_DIR/sm-t810-power" "$MNT/usr/local/bin/sm-t810-power"
+cat > "$MNT/etc/systemd/system/sm-t810-power.service" <<'EOF'
+[Unit]
+Description=SM-T810 AC/battery profiles and thermal guard
+After=local-fs.target systemd-udev-trigger.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sm-t810-power daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
 EOF
 
 # zram swap for 3 GiB RAM comfort
@@ -197,17 +234,30 @@ echo "tablet:tablet" | chpasswd
 echo "tablet ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/tablet
 chmod 440 /etc/sudoers.d/tablet
 
-mkdir -p /home/tablet/.config/labwc
+mkdir -p /home/tablet/.config/labwc /home/tablet/Desktop /home/tablet/.local/share/applications
 cat > /home/tablet/.config/labwc/autostart <<'AUTOSTART'
-waybar &
+wlr-randr --output DSI-1 --scale 1.5 &
+lxqt-panel &
+pcmanfm-qt --desktop &
 AUTOSTART
-chown -R tablet:tablet /home/tablet/.config
+touch /home/tablet/.config/labwc/.t810_lxqt_v1
+cat > /home/tablet/Desktop/keyboard.desktop <<'KBD'
+[Desktop Entry]
+Type=Application
+Name=On-Screen Keyboard
+Exec=sm-t810-power keyboard toggle
+Icon=input-keyboard
+Terminal=false
+KBD
+cp /home/tablet/Desktop/keyboard.desktop /home/tablet/.local/share/applications/t810-keyboard.desktop
+chmod 755 /home/tablet/Desktop/keyboard.desktop
+chown -R tablet:tablet /home/tablet/.config /home/tablet/Desktop /home/tablet/.local
 
 if [ -d "/lib/modules/${KERNEL_RELEASE}" ]; then
     depmod -a "${KERNEL_RELEASE}" || true
 fi
 
-systemctl enable ssh NetworkManager bluetooth earlyoom zramswap greetd t810-kboot-mark t810-usb-rndis
+systemctl enable ssh NetworkManager bluetooth earlyoom zramswap seatd greetd t810-kboot-mark t810-usb-rndis sm-t810-power
 systemctl mask suspend.target sleep.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target getty@tty1.service
 CHROOT_EOF
 

@@ -1,0 +1,761 @@
+#!/bin/bash
+# sm-t810-power - SM-T810 (gts210wifi) power, thermal, brightness, audio and
+# on-screen keyboard helper.
+#
+# Profiles:
+#   AC       : A53 1.2 GHz, A57 1.5 GHz, G3D 700 MHz
+#   battery  : A53 1.0 GHz, A57 1.2 GHz, G3D 420 MHz
+# Thermal guard (max of atlas0/atlas1/apollo TMU zones):
+#   >= 75 C  : cap at battery limits (hysteresis 3 C)
+#   >= 82 C  : A53 0.8 GHz, A57 1.0 GHz, G3D 266 MHz
+#   >= 88 C  : A53 0.6 GHz, A57 0.8 GHz, G3D 160 MHz
+set -u
+
+STATE_DIR="/run/sm-t810-power"
+MODE_FILE="$STATE_DIR/mode"
+THERMAL_FILE="$STATE_DIR/thermal"
+LOCK_FILE="/run/sm-t810-power.lock"
+TABLET_USER="${SM_T810_USER:-tablet}"
+INTERVAL="${SM_T810_POWER_INTERVAL:-3}"
+
+log() {
+    logger -t sm-t810-power -- "$*" 2>/dev/null || true
+}
+
+warn() {
+    echo "sm-t810-power: $*" >&2
+}
+
+die() {
+    warn "$*"
+    exit 1
+}
+
+read_uint() {
+    local v
+    v="$(cat "$1" 2>/dev/null)" || return 1
+    v="${v//[^0-9]/}"
+    [ -n "$v" ] || return 1
+    echo "$v"
+}
+
+# ---------------------------------------------------------------- power / mode
+
+ac_online() {
+    local ps type online status
+    for ps in /sys/class/power_supply/*; do
+        [ -d "$ps" ] || continue
+        type="$(cat "$ps/type" 2>/dev/null || true)"
+        status="$(cat "$ps/status" 2>/dev/null || true)"
+        online="$(cat "$ps/online" 2>/dev/null || true)"
+        case "$type" in
+            Mains|USB|USB_C|USB_PD|Wireless)
+                if [ "$online" = "1" ]; then
+                    return 0
+                fi
+                ;;
+        esac
+        if [ "$type" = "Battery" ] && { [ "$status" = "Charging" ] || [ "$status" = "Full" ]; }; then
+            if [ -z "$online" ]; then
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+mode_override() {
+    local m
+    m="$(cat "$MODE_FILE" 2>/dev/null || true)"
+    case "$m" in
+        ac|battery) echo "$m" ;;
+        *) echo "auto" ;;
+    esac
+}
+
+effective_mode() {
+    local ov
+    ov="$(mode_override)"
+    if [ "$ov" != "auto" ]; then
+        echo "$ov"
+    elif ac_online; then
+        echo "ac"
+    else
+        echo "battery"
+    fi
+}
+
+# ---------------------------------------------------------------- thermal
+
+zone_temp() {
+    local t
+    t="$(cat "$1/temp" 2>/dev/null || true)"
+    case "$t" in
+        ''|*[!0-9-]*) return 1 ;;
+    esac
+    # Ignore obviously bogus readings (uncalibrated/disabled TMU sensors).
+    [ "$t" -ge 0 ] && [ "$t" -le 150000 ] || return 1
+    echo "$t"
+}
+
+max_cpu_temp() {
+    local z name t max=0 seen=0
+    for z in /sys/class/thermal/thermal_zone*; do
+        [ -d "$z" ] || continue
+        name="$(cat "$z/type" 2>/dev/null || true)"
+        case "$name" in
+            *atlas*|*apollo*|*g3d*|*tmu*) ;;
+            *) continue ;;
+        esac
+        t="$(zone_temp "$z")" || continue
+        seen=1
+        if [ "$t" -gt "$max" ]; then
+            max="$t"
+        fi
+    done
+    [ "$seen" -eq 1 ] || return 1
+    echo "$max"
+}
+
+thermal_tier_for() {
+    local temp="$1" prev="${2:-0}" tier=0
+    [ "$temp" -ge 75000 ] && tier=1
+    [ "$temp" -ge 82000 ] && tier=2
+    [ "$temp" -ge 88000 ] && tier=3
+    if [ "$tier" -lt "$prev" ]; then
+        case "$prev" in
+            3) [ "$temp" -le 85000 ] && tier=2 || tier=3 ;;
+            2) [ "$temp" -le 79000 ] && tier=1 || tier=2 ;;
+            1) [ "$temp" -le 72000 ] && tier=0 || tier=1 ;;
+        esac
+    fi
+    echo "$tier"
+}
+
+# ---------------------------------------------------------------- CPU / GPU
+
+pick_freq() {
+    # pick_freq "<available frequencies>" <target> <fallback>
+    local avail="$1" target="$2" fallback="$3"
+    local best=0 f
+    for f in $avail; do
+        case "$f" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        if [ "$f" -le "$target" ] && [ "$f" -gt "$best" ]; then
+            best="$f"
+        fi
+    done
+    if [ "$best" -eq 0 ]; then
+        for f in $avail; do
+            case "$f" in
+                ''|*[!0-9]*) continue ;;
+            esac
+            if [ "$best" -eq 0 ] || [ "$f" -lt "$best" ]; then
+                best="$f"
+            fi
+        done
+    fi
+    [ "$best" -gt 0 ] || best="$fallback"
+    echo "$best"
+}
+
+apply_cpufreq_policy() {
+    local policy="$1" a53_target="$2" a57_target="$3"
+    local avail maxavail target pick curmin gov govs
+    [ -d "$policy" ] || return 0
+    [ -w "$policy/scaling_max_freq" ] || return 0
+    avail="$(cat "$policy/scaling_available_frequencies" 2>/dev/null || true)"
+    if [ -z "$avail" ]; then
+        avail="$(cat "$policy/cpuinfo_max_freq" 2>/dev/null || true)"
+    fi
+    [ -n "$avail" ] || return 0
+    maxavail=0
+    for f in $avail; do
+        case "$f" in ''|*[!0-9]*) continue ;; esac
+        [ "$f" -gt "$maxavail" ] && maxavail="$f"
+    done
+    if [ "$maxavail" -le 1200000 ]; then
+        target="$a53_target"
+    else
+        target="$a57_target"
+    fi
+    pick="$(pick_freq "$avail" "$target" "$maxavail")"
+
+    govs="$(cat "$policy/scaling_available_governors" 2>/dev/null || true)"
+    for gov in schedutil ondemand conservative; do
+        case " $govs " in
+            *" $gov "*)
+                if [ "$(cat "$policy/scaling_governor" 2>/dev/null)" != "$gov" ]; then
+                    echo "$gov" > "$policy/scaling_governor" 2>/dev/null || true
+                fi
+                break
+                ;;
+        esac
+    done
+
+    curmin="$(read_uint "$policy/scaling_min_freq" || echo 0)"
+    if [ "$curmin" -gt "$pick" ]; then
+        echo "$pick" > "$policy/scaling_min_freq" 2>/dev/null || true
+    fi
+    if [ "$(read_uint "$policy/scaling_max_freq" || echo 0)" != "$pick" ]; then
+        echo "$pick" > "$policy/scaling_max_freq" 2>/dev/null || true
+    fi
+}
+
+apply_cpufreq() {
+    local a53="$1" a57="$2" p
+    for p in /sys/devices/system/cpu/cpufreq/policy*; do
+        [ -d "$p" ] || continue
+        apply_cpufreq_policy "$p" "$a53" "$a57"
+    done
+}
+
+find_gpu_devfreq() {
+    local d name avail base
+    for d in /sys/class/devfreq/*; do
+        [ -d "$d" ] || continue
+        [ -r "$d/available_frequencies" ] || continue
+        avail="$(cat "$d/available_frequencies" 2>/dev/null || true)"
+        [ -n "$avail" ] || continue
+        base="${d##*/}"
+        name="$(cat "$d/name" 2>/dev/null || true)"
+        case " $avail " in
+            *" 700000000 "*) echo "$d"; return 0 ;;
+        esac
+        case "$base $name" in
+            *gpu*|*GPU*|*g3d*|*G3D*|*mali*|*Mali*|*panfrost*) echo "$d"; return 0 ;;
+        esac
+    done
+    return 1
+}
+
+apply_gpu() {
+    local target="$1" d avail pick curmin govs gov
+    d="$(find_gpu_devfreq)" || return 0
+    [ -w "$d/max_freq" ] || return 0
+    avail="$(cat "$d/available_frequencies" 2>/dev/null || true)"
+    [ -n "$avail" ] || return 0
+    pick="$(pick_freq "$avail" "$target" 0)"
+    govs="$(cat "$d/available_governors" 2>/dev/null || true)"
+    for gov in simple_ondemand; do
+        case " $govs " in
+            *" $gov "*)
+                if [ "$(cat "$d/governor" 2>/dev/null)" != "$gov" ]; then
+                    echo "$gov" > "$d/governor" 2>/dev/null || true
+                fi
+                ;;
+        esac
+    done
+    curmin="$(read_uint "$d/min_freq" || echo 0)"
+    if [ "$curmin" -gt "$pick" ]; then
+        echo "$pick" > "$d/min_freq" 2>/dev/null || true
+    fi
+    if [ "$(read_uint "$d/max_freq" || echo 0)" != "$pick" ]; then
+        echo "$pick" > "$d/max_freq" 2>/dev/null || true
+    fi
+}
+
+min_int() {
+    if [ "$1" -lt "$2" ]; then echo "$1"; else echo "$2"; fi
+}
+
+# ---------------------------------------------------------------- apply profile
+
+apply_once() {
+    local mode temp tier prev_tier a53 a57 gpu old_state new_state
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    mode="$(effective_mode)"
+
+    if temp="$(max_cpu_temp)"; then
+        prev_tier="$(read_uint "$THERMAL_FILE" || echo 0)"
+        tier="$(thermal_tier_for "$temp" "$prev_tier")"
+        echo "$tier" > "$THERMAL_FILE" 2>/dev/null || true
+        if [ "$tier" != "$prev_tier" ]; then
+            log "thermal tier $prev_tier -> $tier (${temp} mC)"
+        fi
+    else
+        temp=0
+        tier="$(read_uint "$THERMAL_FILE" || echo 0)"
+    fi
+
+    if [ "$mode" = "ac" ]; then
+        a53=1200000
+        a57=1500000
+        gpu=700000000
+    else
+        a53=1000000
+        a57=1200000
+        gpu=420000000
+    fi
+
+    case "$tier" in
+        1)
+            a53="$(min_int "$a53" 1000000)"
+            a57="$(min_int "$a57" 1200000)"
+            gpu="$(min_int "$gpu" 420000000)"
+            ;;
+        2)
+            a53="$(min_int "$a53" 800000)"
+            a57="$(min_int "$a57" 1000000)"
+            gpu="$(min_int "$gpu" 266000000)"
+            ;;
+        3)
+            a53="$(min_int "$a53" 600000)"
+            a57="$(min_int "$a57" 800000)"
+            gpu="$(min_int "$gpu" 160000000)"
+            ;;
+    esac
+
+    apply_cpufreq "$a53" "$a57"
+    apply_gpu "$gpu"
+
+    new_state="$mode $temp $tier $a53 $a57 $gpu"
+    old_state="$(cat "$STATE_DIR/state" 2>/dev/null || true)"
+    if [ "$new_state" != "$old_state" ]; then
+        echo "$new_state" > "$STATE_DIR/state" 2>/dev/null || true
+        log "state: mode=$mode temp=${temp}mC tier=$tier targets=A53:${a53} A57:${a57} G3D:${gpu}"
+    fi
+}
+
+# ---------------------------------------------------------------- brightness
+
+backlight_dev() {
+    local d
+    for d in /sys/class/backlight/ana38401-bl /sys/class/backlight/*; do
+        [ -d "$d" ] && [ -r "$d/max_brightness" ] && [ -r "$d/brightness" ] || continue
+        echo "${d##*/}"
+        return 0
+    done
+    return 1
+}
+
+brightness_get_pct() {
+    local dev max cur
+    dev="$(backlight_dev)" || return 1
+    max="$(read_uint "/sys/class/backlight/$dev/max_brightness")" || return 1
+    cur="$(read_uint "/sys/class/backlight/$dev/brightness")" || return 1
+    [ "$max" -gt 0 ] || return 1
+    echo $(( (cur * 100 + max / 2) / max ))
+}
+
+brightness_set_pct() {
+    local pct="$1" dev max
+    case "$pct" in
+        ''|*[!0-9]*) die "brightness: invalid percentage '$pct'" ;;
+    esac
+    [ "$pct" -lt 1 ] && pct=1
+    [ "$pct" -gt 100 ] && pct=100
+    dev="$(backlight_dev)" || die "no backlight device found"
+    if command -v brightnessctl >/dev/null 2>&1; then
+        if brightnessctl -d "$dev" set "${pct}%" >/dev/null 2>&1; then
+            echo "${pct}%"
+            return 0
+        fi
+        if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+            if sudo -n brightnessctl -d "$dev" set "${pct}%" >/dev/null 2>&1; then
+                echo "${pct}%"
+                return 0
+            fi
+        fi
+    fi
+    max="$(read_uint "/sys/class/backlight/$dev/max_brightness" || echo 255)"
+    if [ "$(id -u)" -eq 0 ] && [ -w "/sys/class/backlight/$dev/brightness" ]; then
+        echo $(( (max * pct + 50) / 100 )) > "/sys/class/backlight/$dev/brightness"
+        echo "${pct}%"
+        return 0
+    fi
+    die "cannot set brightness (need brightnessctl permission or root)"
+}
+
+cmd_brightness() {
+    local op="${1:-get}" cur step
+    case "$op" in
+        get|status)
+            cur="$(brightness_get_pct)" || die "no backlight device found"
+            echo "$cur"
+            ;;
+        set)
+            [ $# -ge 2 ] || die "usage: sm-t810-power brightness set <1-100>"
+            brightness_set_pct "${2%%%*}"
+            ;;
+        up|down)
+            step="${2:-10}"
+            case "$step" in ''|*[!0-9]*) die "invalid step '$step'" ;; esac
+            cur="$(brightness_get_pct)" || die "no backlight device found"
+            if [ "$op" = "up" ]; then
+                cur=$((cur + step))
+            else
+                cur=$((cur - step))
+            fi
+            brightness_set_pct "$cur"
+            ;;
+        *)
+            die "usage: sm-t810-power brightness {get|set N|up [N]|down [N]}"
+            ;;
+    esac
+}
+
+# ---------------------------------------------------------------- audio
+
+audio_env() {
+    local target_uid runtime
+    if [ "$(id -u)" -eq 0 ]; then
+        # Run as root (SSH/systemd): always talk to the tablet user's
+        # PipeWire/Pulse session, not root's empty /run/user/0 bus.
+        target_uid="$(id -u "$TABLET_USER" 2>/dev/null || true)"
+        [ -n "$target_uid" ] || target_uid=1000
+        runtime="/run/user/$target_uid"
+        if [ -d "$runtime" ]; then
+            export XDG_RUNTIME_DIR="$runtime"
+            if [ -S "$runtime/bus" ]; then
+                export DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus"
+            else
+                unset DBUS_SESSION_BUS_ADDRESS
+            fi
+        fi
+        return 0
+    fi
+    if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "${XDG_RUNTIME_DIR:-}" ]; then
+        runtime="/run/user/$(id -u)"
+        if [ -d "$runtime" ]; then
+            export XDG_RUNTIME_DIR="$runtime"
+        fi
+    fi
+    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "${XDG_RUNTIME_DIR:-}/bus" ]; then
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+    fi
+}
+
+wpctl_volume_pct() {
+    local out vol
+    out="$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null)" || return 1
+    vol="$(printf '%s\n' "$out" | sed -n 's/^Volume: \([0-9.]*\).*/\1/p')"
+    [ -n "$vol" ] || return 1
+    awk -v v="$vol" 'BEGIN { printf "%d\n", (v * 100 + 0.5) }'
+}
+
+wpctl_muted() {
+    wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q '\[MUTED\]'
+}
+
+cmd_volume() {
+    local op="${1:-get}" arg="${2:-}" cur pct
+    audio_env
+    if command -v wpctl >/dev/null 2>&1 && wpctl_volume_pct >/dev/null 2>&1; then
+        case "$op" in
+            get|status)
+                cur="$(wpctl_volume_pct)"
+                if wpctl_muted; then
+                    echo "$cur% (muted)"
+                else
+                    echo "$cur%"
+                fi
+                ;;
+            set)
+                [ -n "$arg" ] || die "usage: sm-t810-power volume set <0-100>"
+                pct="${arg%%%*}"
+                case "$pct" in ''|*[!0-9]*) die "invalid volume '$arg'" ;; esac
+                [ "$pct" -gt 100 ] && pct=100
+                wpctl set-volume @DEFAULT_AUDIO_SINK@ "${pct}%" >/dev/null 2>&1 || die "wpctl set-volume failed"
+                wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 >/dev/null 2>&1 || true
+                echo "${pct}%"
+                ;;
+            up|down)
+                pct="${arg:-5}"
+                case "$pct" in ''|*[!0-9]*) die "invalid step '$pct'" ;; esac
+                cur="$(wpctl_volume_pct)"
+                if [ "$op" = "up" ]; then cur=$((cur + pct)); else cur=$((cur - pct)); fi
+                [ "$cur" -lt 0 ] && cur=0
+                [ "$cur" -gt 100 ] && cur=100
+                wpctl set-volume @DEFAULT_AUDIO_SINK@ "${cur}%" >/dev/null 2>&1 || die "wpctl set-volume failed"
+                wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 >/dev/null 2>&1 || true
+                echo "${cur}%"
+                ;;
+            mute)
+                wpctl set-mute @DEFAULT_AUDIO_SINK@ 1 >/dev/null 2>&1 || die "wpctl set-mute failed"
+                echo "muted"
+                ;;
+            unmute)
+                wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 >/dev/null 2>&1 || die "wpctl set-mute failed"
+                echo "unmuted"
+                ;;
+            toggle-mute)
+                wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle >/dev/null 2>&1 || die "wpctl set-mute failed"
+                if wpctl_muted; then echo "muted"; else echo "unmuted"; fi
+                ;;
+            *)
+                die "usage: sm-t810-power volume {get|set N|up [N]|down [N]|mute|unmute|toggle-mute}"
+                ;;
+        esac
+        return 0
+    fi
+
+    if command -v pactl >/dev/null 2>&1 && pactl info >/dev/null 2>&1; then
+        case "$op" in
+            get|status)
+                pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | sed -n 's/.* \([0-9][0-9]*\)%.*/\1%/p' | head -n 1
+                ;;
+            set)
+                [ -n "$arg" ] || die "usage: sm-t810-power volume set <0-100>"
+                pactl set-sink-volume @DEFAULT_SINK@ "${arg%%%*}%" >/dev/null 2>&1 || die "pactl set-sink-volume failed"
+                echo "${arg%%%*}%"
+                ;;
+            up)
+                pactl set-sink-volume @DEFAULT_SINK@ "+${arg:-5}%" >/dev/null 2>&1 || die "pactl failed"
+                ;;
+            down)
+                pactl set-sink-volume @DEFAULT_SINK@ "-${arg:-5}%" >/dev/null 2>&1 || die "pactl failed"
+                ;;
+            mute|unmute|toggle-mute)
+                if [ "$op" = "mute" ]; then pactl set-sink-mute @DEFAULT_SINK@ 1
+                elif [ "$op" = "unmute" ]; then pactl set-sink-mute @DEFAULT_SINK@ 0
+                else pactl set-sink-mute @DEFAULT_SINK@ toggle
+                fi
+                echo "$op"
+                ;;
+            *) die "usage: sm-t810-power volume {get|set N|up|down|mute|unmute|toggle-mute}" ;;
+        esac
+        return 0
+    fi
+
+    if command -v amixer >/dev/null 2>&1; then
+        case "$op" in
+            get|status)
+                cur="$(amixer sget Master 2>/dev/null | sed -n 's/.*\[\([0-9][0-9]*\)%\].*/\1/p' | head -n 1)"
+                [ -n "$cur" ] || die "no ALSA mixer control found"
+                echo "${cur}%"
+                ;;
+            set)
+                [ -n "$arg" ] || die "usage: sm-t810-power volume set <0-100>"
+                amixer -q sset Master "${arg%%%*}%" >/dev/null 2>&1 || die "amixer failed"
+                echo "${arg%%%*}%"
+                ;;
+            up)
+                amixer -q sset Master "${arg:-5}%+" >/dev/null 2>&1 || die "amixer failed"
+                ;;
+            down)
+                amixer -q sset Master "${arg:-5}%-" >/dev/null 2>&1 || die "amixer failed"
+                ;;
+            mute|unmute|toggle-mute)
+                amixer -q sset Master "$op" >/dev/null 2>&1 || die "amixer failed"
+                echo "$op"
+                ;;
+            *) die "usage: sm-t810-power volume {get|set N|up|down|mute|unmute|toggle-mute}" ;;
+        esac
+        return 0
+    fi
+
+    die "no audio controller available (wpctl/pactl/amixer)"
+}
+
+# ---------------------------------------------------------------- keyboard
+
+keyboard_running() {
+    pgrep -x wvkbd-mobintl >/dev/null 2>&1 || pgrep -f '(^|/)wvkbd-mobintl([[:space:]]|$)' >/dev/null 2>&1
+}
+
+keyboard_start() {
+    local uid runtime wd
+    if keyboard_running; then
+        echo "running"
+        return 0
+    fi
+    if [ "$(id -u)" -eq 0 ]; then
+        uid="$(id -u "$TABLET_USER" 2>/dev/null || echo 1000)"
+        runtime="/run/user/$uid"
+        wd="${WAYLAND_DISPLAY:-}"
+        if [ -z "$wd" ] || [ ! -S "$runtime/$wd" ]; then
+            wd=""
+            for f in "$runtime"/wayland-*; do
+                case "$f" in *.lock) continue ;; esac
+                [ -S "$f" ] && { wd="${f##*/}"; break; }
+            done
+        fi
+        if [ -z "$wd" ]; then
+            warn "no Wayland display socket for $TABLET_USER in $runtime"
+            return 1
+        fi
+        if command -v runuser >/dev/null 2>&1; then
+            setsid runuser -u "$TABLET_USER" -- env \
+                HOME="/home/$TABLET_USER" \
+                XDG_RUNTIME_DIR="$runtime" \
+                WAYLAND_DISPLAY="$wd" \
+                XDG_SESSION_TYPE=wayland \
+                wvkbd-mobintl -L 260 >/dev/null 2>&1 < /dev/null &
+        else
+            setsid env \
+                XDG_RUNTIME_DIR="$runtime" \
+                WAYLAND_DISPLAY="$wd" \
+                XDG_SESSION_TYPE=wayland \
+                wvkbd-mobintl -L 260 >/dev/null 2>&1 < /dev/null &
+        fi
+    else
+        setsid wvkbd-mobintl -L 260 >/dev/null 2>&1 < /dev/null &
+    fi
+    sleep 0.4
+    if keyboard_running; then
+        echo "running"
+        return 0
+    fi
+    warn "wvkbd-mobintl did not start"
+    return 1
+}
+
+keyboard_stop() {
+    pkill -x wvkbd-mobintl 2>/dev/null || pkill -f '(^|/)wvkbd-mobintl([[:space:]]|$)' 2>/dev/null || true
+    sleep 0.2
+    echo "stopped"
+}
+
+cmd_keyboard() {
+    local op="${1:-status}"
+    case "$op" in
+        on|start)
+            keyboard_start || exit 1
+            ;;
+        off|stop)
+            keyboard_stop
+            ;;
+        toggle)
+            if keyboard_running; then
+                keyboard_stop
+            else
+                keyboard_start || exit 1
+            fi
+            ;;
+        status)
+            if keyboard_running; then echo "running"; else echo "stopped"; fi
+            ;;
+        *)
+            die "usage: sm-t810-power keyboard {on|off|toggle|status}"
+            ;;
+    esac
+}
+
+# ---------------------------------------------------------------- status
+
+cmd_status() {
+    local mode ov ac=no temp tier
+    ov="$(mode_override)"
+    mode="$(effective_mode)"
+    ac_online && ac=yes
+    echo "mode: $mode (override: $ov, AC online: $ac)"
+    if temp="$(max_cpu_temp)"; then
+        tier="$(read_uint "$THERMAL_FILE" || echo 0)"
+        printf 'thermal: %.1f C (guard tier %s)\n' "$(awk -v t="$temp" 'BEGIN { print t/1000 }')" "$tier"
+    else
+        echo "thermal: no TMU zones"
+    fi
+    for z in /sys/class/thermal/thermal_zone*; do
+        [ -d "$z" ] || continue
+        printf '  %s: %s mC\n' "$(cat "$z/type" 2>/dev/null)" "$(cat "$z/temp" 2>/dev/null)"
+    done
+
+    local p found=0
+    for p in /sys/devices/system/cpu/cpufreq/policy*; do
+        [ -d "$p" ] || continue
+        found=1
+        echo "cpufreq ${p##*/}: cur=$(cat "$p/scaling_cur_freq" 2>/dev/null) max=$(cat "$p/scaling_max_freq" 2>/dev/null) gov=$(cat "$p/scaling_governor" 2>/dev/null)"
+    done
+    [ "$found" -eq 1 ] || echo "cpufreq: no policies (safe mode?)"
+
+    local d
+    d="$(find_gpu_devfreq 2>/dev/null || true)"
+    if [ -n "$d" ]; then
+        echo "gpu devfreq ${d##*/}: cur=$(cat "$d/cur_freq" 2>/dev/null) max=$(cat "$d/max_freq" 2>/dev/null) gov=$(cat "$d/governor" 2>/dev/null)"
+    else
+        echo "gpu devfreq: none"
+    fi
+
+    if d="$(backlight_dev 2>/dev/null)"; then
+        echo "brightness: $(brightness_get_pct 2>/dev/null)% ($(cat "/sys/class/backlight/$d/brightness" 2>/dev/null)/$(cat "/sys/class/backlight/$d/max_brightness" 2>/dev/null))"
+    else
+        echo "brightness: no backlight"
+    fi
+
+    if [ -n "${SM_T810_STATUS_NO_AUDIO:-}" ]; then
+        :
+    else
+        local vol
+        vol="$(cmd_volume get 2>/dev/null || echo "unavailable")"
+        echo "volume: $vol"
+    fi
+    echo "keyboard: $(cmd_keyboard status 2>/dev/null || echo unknown)"
+}
+
+# ---------------------------------------------------------------- CLI
+
+cmd_profile() {
+    local arg="${1:-status}" mode
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    case "$arg" in
+        auto)
+            rm -f "$MODE_FILE"
+            apply_once
+            echo "profile: $(effective_mode) (auto)"
+            ;;
+        ac|battery)
+            echo "$arg" > "$MODE_FILE"
+            apply_once
+            echo "profile: $arg (forced)"
+            ;;
+        status)
+            echo "profile: $(effective_mode) (override: $(mode_override), AC online: $(ac_online && echo yes || echo no))"
+            ;;
+        apply)
+            apply_once
+            ;;
+        *)
+            die "usage: sm-t810-power profile {auto|ac|battery|status|apply}"
+            ;;
+    esac
+}
+
+cmd_daemon() {
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>"$LOCK_FILE" || true
+        if ! flock -n 9; then
+            warn "daemon already running"
+            exit 0
+        fi
+    fi
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    trap 'log "daemon stopping"; exit 0' TERM INT
+    log "daemon starting (interval ${INTERVAL}s)"
+    apply_once
+    while true; do
+        sleep "$INTERVAL" &
+        wait $! 2>/dev/null || true
+        apply_once
+    done
+}
+
+usage() {
+    cat <<'EOF'
+Usage: sm-t810-power <command> [args]
+
+  status                      Show profile, temperatures, clocks, brightness, volume, keyboard
+  profile [auto|ac|battery|status|apply]
+                              Select AC/battery profile (auto follows charger)
+  daemon                      Run AC/battery profile + thermal guard loop (systemd)
+  brightness [get|set N|up [N]|down [N]]
+                              Show/change backlight (1-100%)
+  volume [get|set N|up [N]|down [N]|mute|unmute|toggle-mute]
+                              Show/change audio volume (PipeWire/wireplumber or ALSA)
+  keyboard [on|off|toggle|status]
+                              Start/stop the wvkbd-mobintl on-screen keyboard
+EOF
+}
+
+case "${1:-status}" in
+    status) shift || true; cmd_status "$@" ;;
+    profile) shift || true; cmd_profile "$@" ;;
+    daemon) shift || true; cmd_daemon "$@" ;;
+    apply) shift || true; apply_once ;;
+    brightness) shift || true; cmd_brightness "$@" ;;
+    volume) shift || true; cmd_volume "$@" ;;
+    keyboard) shift || true; cmd_keyboard "$@" ;;
+    help|-h|--help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac
