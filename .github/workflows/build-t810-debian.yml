@@ -77,6 +77,8 @@ jobs:
           cp "$GITHUB_WORKSPACE/work/bnuuyloader-t810/t810/kernel/config/.config" .config
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "$GITHUB_WORKSPACE/work/initramfs-root $GITHUB_WORKSPACE/work/bnuuyloader-t810/t810/kernel/config/initramfs-extra.list"
           ./scripts/config --set-str CONFIG_EXTRA_FIRMWARE ""
+          ./scripts/config --enable CONFIG_DRM_PANEL_SAMSUNG_ANA38401_TABS2
+          ./scripts/config --disable CONFIG_DRM_PANEL_SAMSUNG_S6E3HA2_TABS2
           ./scripts/config --enable CONFIG_BLK_DEV_LOOP
           ./scripts/config --enable CONFIG_EXT4_FS
           ./scripts/config --enable CONFIG_USB_CONFIGFS
