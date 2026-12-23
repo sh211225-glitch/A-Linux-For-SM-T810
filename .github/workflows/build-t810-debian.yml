@@ -1,0 +1,145 @@
+name: Build SM-T810 Linux 6.12 ARM64 & Debian Rootfs
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "dts/**"
+      - "initramfs/**"
+      - "scripts/**"
+      - ".github/workflows/build-t810-debian.yml"
+
+jobs:
+  kernel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install cross-compile dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+            bc bison flex libssl-dev libelf-dev libncurses-dev \
+            device-tree-compiler cpio xz-utils zstd python3 git \
+            mmdebstrap qemu-user-static binfmt-support rsync
+
+      - name: Fetch reference repos and Linux v6.12.114
+        run: |
+          git config --global user.name "t810-ci"
+          git config --global user.email "ci@example.com"
+          git clone --depth 1 https://github.com/BruninTech/omarchy-tab-s2-t810.git work/omarchy-tab-s2-t810
+          git clone --depth 1 https://github.com/BruninTech/bnuuyloader-t810.git work/bnuuyloader-t810
+          git clone --depth 1 --branch v6.12.114 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git work/linux
+
+      - name: Apply SM-T810 board and ARM64 patch series
+        run: |
+          cd work/linux
+          git switch -c t810-debian-arm64
+          OMARCHY="$GITHUB_WORKSPACE/work/omarchy-tab-s2-t810/kernel/patches"
+          for s in bringup parity gps charger camera-af cpufreq power camera-mc power-gpu turbo sdcard bluetooth wifi-recovery sleep radio-fixes waydroid; do
+            dir="$OMARCHY/t810-$s"
+            if [ -d "$dir" ]; then
+              echo ">>> Applying series: t810-$s"
+              git am --3way "$dir"/*.patch
+            else
+              echo ">>> Skipping absent series: t810-$s"
+            fi
+          done
+          echo ">>> Applying bnuuyloader-t810 ARM64 patches"
+          git am --3way "$GITHUB_WORKSPACE/work/bnuuyloader-t810/t810/kernel/patches"/*.patch
+
+      - name: Prepare embedded ARM64 busybox initramfs
+        run: |
+          sudo mmdebstrap --arch=arm64 --variant=custom \
+            --include=busybox-static trixie /tmp/bb http://deb.debian.org/debian
+          BB=/tmp/bb/bin/busybox
+          [ -x "$BB" ] || BB=/tmp/bb/usr/bin/busybox
+          mkdir -p "$GITHUB_WORKSPACE/work/initramfs-root"/{bin,sbin,dev,proc,sys,run,tmp,newroot}
+          sudo cp "$BB" "$GITHUB_WORKSPACE/work/initramfs-root/bin/busybox"
+          sudo chown "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/work/initramfs-root/bin/busybox"
+          chmod 755 "$GITHUB_WORKSPACE/work/initramfs-root/bin/busybox"
+          for cmd in sh mount umount switch_root losetup sleep reboot mkdir mknod cat grep cut sed ip ifconfig udhcpd ls dmesg head echo true; do
+            ln -sf /bin/busybox "$GITHUB_WORKSPACE/work/initramfs-root/bin/$cmd"
+          done
+          cp "$GITHUB_WORKSPACE/initramfs/init" "$GITHUB_WORKSPACE/work/initramfs-root/init"
+          chmod 755 "$GITHUB_WORKSPACE/work/initramfs-root/init"
+
+      - name: Configure and build Linux 6.12 ARM64 kernel
+        run: |
+          OUT="$GITHUB_WORKSPACE/out-kernel"
+          mkdir -p "$OUT"
+          cd work/linux
+          cp "$GITHUB_WORKSPACE/work/bnuuyloader-t810/t810/kernel/config/.config" .config
+          ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "$GITHUB_WORKSPACE/work/initramfs-root $GITHUB_WORKSPACE/work/bnuuyloader-t810/t810/kernel/config/initramfs-extra.list"
+          ./scripts/config --enable CONFIG_BLK_DEV_LOOP
+          ./scripts/config --enable CONFIG_EXT4_FS
+          ./scripts/config --enable CONFIG_USB_CONFIGFS
+          ./scripts/config --enable CONFIG_USB_CONFIGFS_RNDIS
+          ./scripts/config --enable CONFIG_USB_CONFIGFS_ECM
+          ./scripts/config --disable CONFIG_RANDOMIZE_BASE
+          ./scripts/config --enable CONFIG_DEBUG_INFO_NONE
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image modules exynos/exynos5433-gts210wifi.dtb
+          KREL="$(make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease)"
+          echo "$KREL" > "$OUT/kernel.release"
+          echo "Kernel release: $KREL"
+          cp arch/arm64/boot/Image "$OUT/Image"
+          cp arch/arm64/boot/dts/exynos/exynos5433-gts210wifi.dtb "$OUT/exynos5433-gts210wifi-base.dtb"
+          dtc -@ -I dts -O dtb -o "$OUT/bootargs-safe.dtbo" "$GITHUB_WORKSPACE/dts/bootargs-t810-debian-safe.dts"
+          fdtoverlay -i "$OUT/exynos5433-gts210wifi-base.dtb" -o "$OUT/exynos5433-gts210wifi-safe.dtb" "$OUT/bootargs-safe.dtbo"
+          mkdir -p "$GITHUB_WORKSPACE/work/modroot"
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- INSTALL_MOD_PATH="$GITHUB_WORKSPACE/work/modroot" modules_install
+          tar -cJf "$OUT/modules.tar.xz" -C "$GITHUB_WORKSPACE/work/modroot" lib/modules
+          python3 -I "$GITHUB_WORKSPACE/work/bnuuyloader-t810/t810/loader/scripts/build_slot.py" \
+            --image "$OUT/Image" \
+            --dtb "$OUT/exynos5433-gts210wifi-safe.dtb" \
+            --gen 1 \
+            --out "$OUT/slot-a-t810-debian.img"
+          (cd "$OUT" && sha256sum Image exynos5433-gts210wifi-safe.dtb slot-a-t810-debian.img modules.tar.xz > SHA256SUMS.txt)
+          ls -lh "$OUT"
+
+      - name: Upload kernel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: t810-kernel-arm64
+          path: out-kernel/*
+          retention-days: 30
+
+  rootfs:
+    needs: kernel
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download kernel artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: t810-kernel-arm64
+          path: out-kernel
+
+      - name: Install rootfs build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mmdebstrap qemu-user-static binfmt-support e2fsprogs zstd xz-utils
+
+      - name: Build Debian 13 ARM64 Wayland/Panfrost rootfs
+        run: |
+          chmod +x scripts/build_debian_rootfs.sh
+          sudo bash scripts/build_debian_rootfs.sh \
+            out-kernel/modules.tar.xz \
+            out-kernel/kernel.release \
+            out-rootfs
+
+      - name: Upload rootfs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: t810-debian-rootfs
+          path: out-rootfs/*
+          retention-days: 30

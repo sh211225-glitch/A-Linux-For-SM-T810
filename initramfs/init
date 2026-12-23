@@ -1,0 +1,105 @@
+#!/bin/sh
+# Minimal embedded ARM64 initramfs for SM-T810 Debian ARM64
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mount -t proc proc /proc 2>/dev/null || true
+mount -t sysfs sysfs /sys 2>/dev/null || true
+mkdir -p /run/t810/userdata /newroot /dev/pts
+mount -t tmpfs tmpfs /run 2>/dev/null || true
+mkdir -p /run/t810/userdata
+
+log() {
+    echo "<6>t810-debian-init: $1" > /dev/kmsg 2>/dev/null || true
+    echo "t810-debian-init: $1" > /dev/tty0 2>/dev/null || true
+}
+
+start_usb_rndis() {
+    mkdir -p /sys/kernel/config 2>/dev/null || true
+    mount -t configfs none /sys/kernel/config 2>/dev/null || true
+    G=/sys/kernel/config/usb_gadget/g1
+    if [ -d /sys/kernel/config/usb_gadget ] && [ ! -d "$G" ]; then
+        mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/rndis.usb0"
+        echo 0x1d6b > "$G/idVendor"
+        echo 0x0104 > "$G/idProduct"
+        echo "sm-t810" > "$G/strings/0x409/serialnumber"
+        echo "Samsung" > "$G/strings/0x409/manufacturer"
+        echo "SM-T810 Debian Recovery" > "$G/strings/0x409/product"
+        echo "RNDIS" > "$G/configs/c.1/strings/0x409/configuration"
+        ln -s "$G/functions/rndis.usb0" "$G/configs/c.1/" 2>/dev/null || true
+        UDC="$(ls /sys/class/udc 2>/dev/null | head -n 1)"
+        [ -n "$UDC" ] && echo "$UDC" > "$G/UDC" 2>/dev/null || true
+        sleep 1
+        ip addr add 172.16.42.1/24 dev usb0 2>/dev/null || ifconfig usb0 172.16.42.1 netmask 255.255.255.0 up 2>/dev/null || true
+        ip link set usb0 up 2>/dev/null || true
+    fi
+}
+
+fail_and_reboot() {
+    log "FAILED: $1"
+    start_usb_rndis
+    log "rebooting in 60s so kboot-t810 falls back safely..."
+    sleep 60
+    reboot -f
+    while true; do sleep 60; done
+}
+
+log "starting SM-T810 Debian ARM64 initramfs"
+
+# Find USERDATA partition (normally /dev/mmcblk0p22 on SM-T810)
+DATA_DEV=""
+i=0
+while [ $i -lt 20 ]; do
+    for uev in /sys/block/mmcblk0/mmcblk0p*/uevent; do
+        [ -f "$uev" ] || continue
+        if grep -q "^PARTNAME=USERDATA$" "$uev" 2>/dev/null; then
+            DEVNAME="$(grep '^DEVNAME=' "$uev" | cut -d= -f2)"
+            if [ -n "$DEVNAME" ] && [ -b "/dev/$DEVNAME" ]; then
+                DATA_DEV="/dev/$DEVNAME"
+                break 2
+            fi
+        fi
+    done
+    if [ -b /dev/mmcblk0p22 ]; then
+        DATA_DEV="/dev/mmcblk0p22"
+        break
+    fi
+    sleep 1
+    i=$((i + 1))
+done
+
+[ -n "$DATA_DEV" ] || fail_and_reboot "USERDATA partition not found"
+log "found USERDATA at $DATA_DEV"
+
+mount -t ext4 -o rw,noatime "$DATA_DEV" /run/t810/userdata 2>/dev/null || \
+    mount -t ext4 -o ro,noload "$DATA_DEV" /run/t810/userdata 2>/dev/null || \
+    fail_and_reboot "cannot mount $DATA_DEV"
+
+IMG_PATH=""
+for candidate in \
+    /run/t810/userdata/media/0/linux/debian-arm64.img \
+    /run/t810/userdata/linux/debian-arm64.img; do
+    if [ -f "$candidate" ]; then
+        IMG_PATH="$candidate"
+        break
+    fi
+done
+
+[ -n "$IMG_PATH" ] || fail_and_reboot "debian-arm64.img not found in USERDATA/media/0/linux/ or USERDATA/linux/"
+log "mounting rootfs image $IMG_PATH"
+
+[ -b /dev/loop0 ] || mknod /dev/loop0 b 7 0
+losetup /dev/loop0 "$IMG_PATH" || fail_and_reboot "losetup failed on $IMG_PATH"
+mount -t ext4 -o rw,noatime /dev/loop0 /newroot || fail_and_reboot "cannot mount rootfs ext4 on /newroot"
+
+[ -x /newroot/sbin/init ] || fail_and_reboot "/sbin/init missing in rootfs"
+
+log "switching root to Debian ARM64"
+mkdir -p /newroot/dev /newroot/proc /newroot/sys /newroot/run
+mount --move /dev /newroot/dev
+mount --move /proc /newroot/proc
+mount --move /sys /newroot/sys
+mount --move /run /newroot/run
+
+exec switch_root /newroot /sbin/init
+fail_and_reboot "switch_root failed"

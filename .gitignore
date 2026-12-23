@@ -1,0 +1,20 @@
+# Sensitive device partition dumps and local clones - NEVER commit or share
+backups/
+firmware/
+repos/
+*.bin
+*.img
+*.param
+*.pit
+*.tar
+*.tar.md5
+*.tar.xz
+*.gz
+*.zst
+*.zip
+*.enc4
+*.enc2
+venv/
+.venv*/
+__pycache__/
+*.pyc

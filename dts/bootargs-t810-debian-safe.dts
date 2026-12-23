@@ -1,0 +1,14 @@
+/dts-v1/;
+/plugin/;
+/* Safe first-boot arguments for SM-T810 (gts210wifi) Debian ARM64:
+   - exynos5433_asv.safe=1 keeps A53/A57 at safe 1.2 GHz and GPU at 160 MHz on stock boot voltages
+   - console=sec_log mirrors kernel log to S-Boot RAM ring so KBOOT: up reaches the 2-boot ledger
+   - watchdog kept alive by kernel for 120s until systemd takes over with RuntimeWatchdogSec=60s */
+/ {
+    fragment@0 {
+        target-path = "/chosen";
+        __overlay__ {
+            bootargs = "console=sec_log sec_log=0x200000@0x26000000 console=tty0 printk.devkmsg=on clk_ignore_unused pd_ignore_unused panic=10 s3c2410_wdt.tmr_atboot=1 watchdog.handle_boot_enabled=1 watchdog.open_timeout=120 exynos5433_asv.safe=1 exynos5433_sleep=dryrun cpuidle_exynos5433.enable=1 smp_exynos5433.hotplug=1 workqueue.power_efficient=1";
+        };
+    };
+};
