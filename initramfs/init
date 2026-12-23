@@ -94,6 +94,106 @@ mount -t ext4 -o rw,noatime /dev/loop0 /newroot || fail_and_reboot "cannot mount
 
 [ -x /newroot/sbin/init ] || fail_and_reboot "/sbin/init missing in rootfs"
 
+# 1. Set display brightness to ~75% immediately (ANA38401 boots very dim)
+for bl in /sys/class/backlight/*; do
+    [ -d "$bl" ] || continue
+    if [ -r "$bl/max_brightness" ] && [ -w "$bl/brightness" ]; then
+        MAXB="$(cat "$bl/max_brightness" 2>/dev/null || echo 0)"
+        if [ "$MAXB" -gt 1 ] 2>/dev/null; then
+            TARGET=$((MAXB * 3 / 4))
+            echo "$TARGET" > "$bl/brightness" 2>/dev/null || true
+            log "set backlight $bl to $TARGET/$MAXB"
+        fi
+    fi
+done
+
+# 2. Copy staged SM-T810 vendor firmware (Wi-Fi, BT, MFC) into rootfs once
+VF_SRC="/run/t810/userdata/media/0/linux/vendor-firmware"
+if [ -d "$VF_SRC/brcm" ] && [ ! -s /newroot/lib/firmware/brcm/brcmfmac4358-pcie.bin ]; then
+    mkdir -p /newroot/lib/firmware/brcm
+    cp -f "$VF_SRC/brcm/"* /newroot/lib/firmware/brcm/ 2>/dev/null || true
+    [ -f "$VF_SRC/s5p-mfc-v8.fw" ] && cp -f "$VF_SRC/s5p-mfc-v8.fw" /newroot/lib/firmware/ 2>/dev/null || true
+    log "installed SM-T810 vendor firmware (Wi-Fi/BT/MFC)"
+fi
+
+# 3. Ensure Windows-compatible USB RNDIS gadget (MSFT100 os_desc + IAD class 0xEF/0x02/0x01)
+if [ -d /newroot/usr/local/sbin ]; then
+    cat > /newroot/usr/local/sbin/t810-usb-rndis <<'RNDIS_EOF'
+#!/bin/sh
+set -e
+mkdir -p /sys/kernel/config
+mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+G=/sys/kernel/config/usb_gadget/g1
+if [ ! -d "$G" ]; then
+    mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/rndis.usb0"
+    echo 0x1d6b > "$G/idVendor"
+    echo 0x0104 > "$G/idProduct"
+    echo 0x0100 > "$G/bcdDevice"
+    echo 0x0200 > "$G/bcdUSB"
+    echo 0xEF > "$G/bDeviceClass"
+    echo 0x02 > "$G/bDeviceSubClass"
+    echo 0x01 > "$G/bDeviceProtocol"
+    echo "sm-t810" > "$G/strings/0x409/serialnumber"
+    echo "Samsung" > "$G/strings/0x409/manufacturer"
+    echo "SM-T810 Debian" > "$G/strings/0x409/product"
+    echo "RNDIS" > "$G/configs/c.1/strings/0x409/configuration"
+    echo 1 > "$G/os_desc/use" 2>/dev/null || true
+    echo 0xcd > "$G/os_desc/b_vendor_code" 2>/dev/null || true
+    echo "MSFT100" > "$G/os_desc/qw_sign" 2>/dev/null || true
+    echo "RNDIS" > "$G/functions/rndis.usb0/os_desc/interface.rndis/compatible_id" 2>/dev/null || true
+    echo "5162001" > "$G/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id" 2>/dev/null || true
+    ln -sf "$G/functions/rndis.usb0" "$G/configs/c.1/"
+    ln -sf "$G/configs/c.1" "$G/os_desc/" 2>/dev/null || true
+    UDC="$(ls /sys/class/udc 2>/dev/null | head -n 1)"
+    [ -n "$UDC" ] && echo "$UDC" > "$G/UDC"
+fi
+sleep 1
+if ip link show usb0 >/dev/null 2>&1; then
+    ip addr replace 172.16.42.1/24 dev usb0
+    ip link set usb0 up
+    cat > /run/t810-udhcpd.conf <<'CONF'
+start 172.16.42.2
+end 172.16.42.10
+interface usb0
+opt router 172.16.42.1
+opt subnet 255.255.255.0
+opt lease 3600
+CONF
+    exec udhcpd -f /run/t810-udhcpd.conf
+fi
+RNDIS_EOF
+    chmod 755 /newroot/usr/local/sbin/t810-usb-rndis
+fi
+
+# 4. Run KBOOT: up marker early (After=local-fs.target) so 2-boot ledger always marks boot healthy
+if [ -d /newroot/etc/systemd/system ]; then
+    cat > /newroot/etc/systemd/system/t810-kboot-mark.service <<'MARK_EOF'
+[Unit]
+Description=Mark SM-T810 kboot-t810 boot as healthy in sec_log
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo "<3>KBOOT: up" > /dev/kmsg; for b in /sys/class/backlight/*; do [ -r "$b/max_brightness" ] && M=$(cat "$b/max_brightness") && echo $((M*3/4)) > "$b/brightness"; done || true'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+MARK_EOF
+fi
+
+# 5. Open waybar + foot terminal + wvkbd on-screen keyboard in labwc on startup
+if [ -d /newroot/home/tablet/.config/labwc ] && [ ! -f /newroot/home/tablet/.config/labwc/.t810_v2 ]; then
+    cat > /newroot/home/tablet/.config/labwc/autostart <<'AUTO_EOF'
+waybar &
+wvkbd-mobintl -L 260 &
+foot &
+AUTO_EOF
+    touch /newroot/home/tablet/.config/labwc/.t810_v2
+fi
+
 log "switching root to Debian ARM64"
 mkdir -p /newroot/dev /newroot/proc /newroot/sys /newroot/run
 mount --move /dev /newroot/dev

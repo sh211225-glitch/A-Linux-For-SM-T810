@@ -2,6 +2,12 @@ name: Build SM-T810 Linux 6.12 ARM64 & Debian Rootfs
 
 on:
   workflow_dispatch:
+    inputs:
+      build_rootfs:
+        description: "Rebuild 4 GiB Debian 13 rootfs image"
+        required: false
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -115,6 +121,7 @@ jobs:
 
   rootfs:
     needs: kernel
+    if: github.event_name == 'workflow_dispatch' && inputs.build_rootfs == true
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
