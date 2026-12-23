@@ -26,10 +26,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,labwc,waybar,foot,fuzzel,wvkbd,wl-clipboard,libgl1-mesa-dri,libegl-mesa0,libgles2-mesa,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,brightnessctl"
+PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,labwc,waybar,foot,fuzzel,wvkbd,wl-clipboard,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,brightnessctl"
 
 echo ">>> Running mmdebstrap for Debian 13 (Trixie) arm64"
 mmdebstrap --arch=arm64 --variant=minbase \
+    --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
     --include="$PKGS" \
     trixie "$MNT" http://deb.debian.org/debian
 

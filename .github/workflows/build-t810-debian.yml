@@ -25,7 +25,7 @@ jobs:
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
             bc bison flex libssl-dev libelf-dev libncurses-dev \
             device-tree-compiler cpio xz-utils zstd python3 git \
-            mmdebstrap rsync
+            mmdebstrap qemu-user-binfmt arch-test debian-archive-keyring rsync
 
       - name: Fetch reference repos and Linux v6.12.114
         run: |
@@ -55,6 +55,7 @@ jobs:
       - name: Prepare embedded ARM64 busybox initramfs
         run: |
           sudo mmdebstrap --arch=arm64 --variant=custom \
+            --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
             --include=busybox-static trixie /tmp/bb http://deb.debian.org/debian
           BB=/tmp/bb/bin/busybox
           [ -x "$BB" ] || BB=/tmp/bb/usr/bin/busybox
@@ -75,6 +76,7 @@ jobs:
           cd work/linux
           cp "$GITHUB_WORKSPACE/work/bnuuyloader-t810/t810/kernel/config/.config" .config
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "$GITHUB_WORKSPACE/work/initramfs-root $GITHUB_WORKSPACE/work/bnuuyloader-t810/t810/kernel/config/initramfs-extra.list"
+          ./scripts/config --set-str CONFIG_EXTRA_FIRMWARE ""
           ./scripts/config --enable CONFIG_BLK_DEV_LOOP
           ./scripts/config --enable CONFIG_EXT4_FS
           ./scripts/config --enable CONFIG_USB_CONFIGFS
@@ -127,7 +129,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            mmdebstrap qemu-user-binfmt e2fsprogs zstd xz-utils
+            mmdebstrap qemu-user-binfmt arch-test debian-archive-keyring e2fsprogs zstd xz-utils
 
       - name: Build Debian 13 ARM64 Wayland/Panfrost rootfs
         run: |
