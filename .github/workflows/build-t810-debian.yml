@@ -54,7 +54,7 @@ jobs:
 
       - name: Prepare embedded ARM64 busybox initramfs
         run: |
-          sudo mmdebstrap --arch=arm64 --variant=custom \
+          sudo mmdebstrap --arch=arm64 --variant=extract \
             --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
             --include=busybox-static trixie /tmp/bb http://deb.debian.org/debian
           BB=/tmp/bb/bin/busybox
