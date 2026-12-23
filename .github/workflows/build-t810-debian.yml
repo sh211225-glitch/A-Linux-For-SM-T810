@@ -13,6 +13,7 @@ on:
     paths:
       - "dts/**"
       - "initramfs/**"
+      - "patches/**"
       - "scripts/**"
       - ".github/workflows/build-t810-debian.yml"
 
@@ -57,6 +58,8 @@ jobs:
           done
           echo ">>> Applying bnuuyloader-t810 ARM64 patches"
           git am --3way "$GITHUB_WORKSPACE/work/bnuuyloader-t810/t810/kernel/patches"/*.patch
+          echo ">>> Applying SM-T810 local patch series"
+          git am --3way "$GITHUB_WORKSPACE/patches"/*.patch
 
       - name: Prepare embedded ARM64 busybox initramfs
         run: |
@@ -112,7 +115,12 @@ jobs:
             --dtb "$OUT/exynos5433-gts210wifi-safe.dtb" \
             --gen 1 \
             --out "$OUT/slot-a-t810-debian.img"
-          (cd "$OUT" && sha256sum Image exynos5433-gts210wifi-safe.dtb slot-a-t810-debian.img modules.tar.xz modules.tar.gz > SHA256SUMS.txt)
+          python3 -I "$GITHUB_WORKSPACE/work/bnuuyloader-t810/t810/loader/scripts/build_slot.py" \
+            --image "$OUT/Image" \
+            --dtb "$OUT/exynos5433-gts210wifi-safe.dtb" \
+            --gen 2 \
+            --out "$OUT/slot-b-t810-debian.img"
+          (cd "$OUT" && sha256sum Image exynos5433-gts210wifi-safe.dtb slot-a-t810-debian.img slot-b-t810-debian.img modules.tar.xz modules.tar.gz > SHA256SUMS.txt)
           ls -lh "$OUT"
 
       - name: Upload kernel artifact

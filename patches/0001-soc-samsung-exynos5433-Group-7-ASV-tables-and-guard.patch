@@ -1,0 +1,514 @@
+From ee0f6ed2acc623edaf1ff732dedf4b3ce1cce3b2 Mon Sep 17 00:00:00 2001
+From: SM-T810 <t810@local>
+Date: Thu, 24 Dec 2026 00:27:50 +0300
+Subject: [PATCH] soc: samsung: exynos5433: Group-7 ASV tables and guard
+
+Switch the SM-T810 CPU and G3D OPP tables to Samsung v3 Group-7 values for this chip's fused groups 7/7/7, with the stock NEON +25 mV at A57 800/900 MHz and no cold margin. Set A57 EMA to 2 (the stock default for fused EMA fields 0/0), keep A57/G3D ABB level 8 and A53 bypass, and widen BUCK3 min to 800 mV for the Group-7 table. Update the fuse guard and its host test to accept this chip's version 8, groups 7/7/7, EMA 0/0 and zero locks.
+---
+ .../exynos5433-gts210wifi-cpufreq.dtsi        | 89 ++++++++++---------
+ .../samsung/exynos5433-gts210wifi-gpu.dtsi    | 28 +++---
+ .../dts/samsung/exynos5433-gts210wifi.dts     |  2 +-
+ drivers/soc/samsung/Kconfig                   |  7 +-
+ .../soc/samsung/exynos5433-asv-guard-test.c   | 44 ++++-----
+ drivers/soc/samsung/exynos5433-asv-guard.h    | 24 ++---
+ drivers/soc/samsung/exynos5433-atlas-asv.c    | 16 ++--
+ 7 files changed, 109 insertions(+), 101 deletions(-)
+
+diff --git a/arch/arm/boot/dts/samsung/exynos5433-gts210wifi-cpufreq.dtsi b/arch/arm/boot/dts/samsung/exynos5433-gts210wifi-cpufreq.dtsi
+index f6812a6..0394d8a 100644
+--- a/arch/arm/boot/dts/samsung/exynos5433-gts210wifi-cpufreq.dtsi
++++ b/arch/arm/boot/dts/samsung/exynos5433-gts210wifi-cpufreq.dtsi
+@@ -11,11 +11,14 @@
+  * load it from the root. In both, cpufreq-dt stays a module, so a bad table
+  * cannot hang the boot before the initramfs guard.
+  *
+- * The voltages are this chip's, not the SoC's: ASV table version 8, group 1,
+- * as the stock kernel logged them at every boot of this tablet (CPUFREQ.md
+- * section 3.2). The SoC dtsi's tables are 25-75 mV under them at the same
+- * clock, so they are deleted, and no OPP above this stage's cap exists at
+- * all. These tables must not go to another unit unchanged (risk 9).
++ * The voltages are this chip's, not the SoC's: ASV table version 8, groups
++ * 7/7/7 (A57/A53/G3D), EMA fields 0/0 which stock defaults to 2, read from
++ * this unit's fuses.  They are Samsung's v3 Group-7 table (ASV-STUDY.md
++ * R2.2), plus the stock NEON workaround (+25 mV on the A57 at 800 and
++ * 900 MHz) and with no cold margin for now.  The SoC dtsi's tables are far
++ * below them at the same clock, so they are deleted, and no OPP above this
++ * stage's cap exists at all.  These tables must not go to another unit
++ * unchanged (risk 9).
+  *
+  * A53 (cpu0-3, vdd_kfc on BUCK3): 400 MHz to 1.2 GHz. 700 MHz is left out:
+  * mainline's PLL entry differs from stock's (P = 3 against 6, CPUFREQ.md
+@@ -25,14 +28,14 @@
+  * only), so the lower levels run the cluster in stock's own state.
+  *
+  * A57 (cpu4-7, vdd_eagle on BUCK2): 800 MHz to 1.5 GHz, stage 2b of
+- * CPUFREQ.md section 4. The cluster runs in the vendor kernel's state, body
+- * bias level 8 and EMA 3, set by the atlas-asv node below (decision D7):
+- * the bootloader's bypass and EMA 2 were proven at 1.2 GHz only. Up to
+- * 1.2 GHz this chip's stock voltages; above it stock plus 37.5 mV, the cold
+- * margin stock itself adds (section 3.3, decision D3). 1.5 GHz is the
+- * natural stop: the cluster's bus divider changes between 1.5 and 1.6 GHz,
+- * and 1.5 GHz is stock's boot level and its 90 C throttle level (section
+- * 4). 700 MHz is left out (P = 3, as on the A53s).
++ * CPUFREQ.md section 4. The cluster runs with body bias level 8 and EMA 2
++ * (the stock default for the fused EMA fields 0/0), set by the atlas-asv
++ * node below.  Every A57 OPP is the v3 Group-7 value, and 800/900 MHz carry
++ * the stock NEON workaround (+25 mV); the cold margin is left out until a
++ * cold soak asks for it.  1.5 GHz is the natural stop: the cluster's bus
++ * divider changes between 1.5 and 1.6 GHz, and 1.5 GHz is stock's boot level
++ * and its 90 C throttle level (section 4). 700 MHz is left out (P = 3, as on
++ * the A53s).
+  *
+  * cpu-supply comes with the tables: without it the OPP core changes the
+  * clock and never the voltage (CPUFREQ.md section 2.3). cpu1-3 and cpu5-7
+@@ -58,42 +61,42 @@
+ 
+ 		opp-400000000 {
+ 			opp-hz = /bits/ 64 <400000000>;
+-			opp-microvolt = <875000>;
++			opp-microvolt = <800000>;
+ 			clock-latency-ns = <100000>;
+ 		};
+ 		opp-500000000 {
+ 			opp-hz = /bits/ 64 <500000000>;
+-			opp-microvolt = <912500>;
++			opp-microvolt = <837500>;
+ 			clock-latency-ns = <100000>;
+ 		};
+ 		opp-600000000 {
+ 			opp-hz = /bits/ 64 <600000000>;
+-			opp-microvolt = <937500>;
++			opp-microvolt = <862500>;
+ 			clock-latency-ns = <100000>;
+ 		};
+ 		opp-800000000 {
+ 			opp-hz = /bits/ 64 <800000000>;
+-			opp-microvolt = <1000000>;
++			opp-microvolt = <925000>;
+ 			clock-latency-ns = <100000>;
+ 		};
+ 		opp-900000000 {
+ 			opp-hz = /bits/ 64 <900000000>;
+-			opp-microvolt = <1025000>;
++			opp-microvolt = <950000>;
+ 			clock-latency-ns = <100000>;
+ 		};
+ 		opp-1000000000 {
+ 			opp-hz = /bits/ 64 <1000000000>;
+-			opp-microvolt = <1087500>;
++			opp-microvolt = <1012500>;
+ 			clock-latency-ns = <100000>;
+ 		};
+ 		opp-1100000000 {
+ 			opp-hz = /bits/ 64 <1100000000>;
+-			opp-microvolt = <1125000>;
++			opp-microvolt = <1050000>;
+ 			clock-latency-ns = <100000>;
+ 		};
+ 		opp-1200000000 {
+ 			opp-hz = /bits/ 64 <1200000000>;
+-			opp-microvolt = <1162500>;
++			opp-microvolt = <1087500>;
+ 			clock-latency-ns = <100000>;
+ 			opp-suspend;
+ 		};
+@@ -105,44 +108,43 @@
+ 
+ 		opp-800000000 {
+ 			opp-hz = /bits/ 64 <800000000>;
+-			opp-microvolt = <987500>;
++			opp-microvolt = <925000>;
+ 			clock-latency-ns = <100000>;
+ 		};
+ 		opp-900000000 {
+ 			opp-hz = /bits/ 64 <900000000>;
+-			opp-microvolt = <1012500>;
++			opp-microvolt = <937500>;
+ 			clock-latency-ns = <100000>;
+ 		};
+ 		opp-1000000000 {
+ 			opp-hz = /bits/ 64 <1000000000>;
+-			opp-microvolt = <1012500>;
++			opp-microvolt = <937500>;
+ 			clock-latency-ns = <100000>;
+ 		};
+ 		opp-1100000000 {
+ 			opp-hz = /bits/ 64 <1100000000>;
+-			opp-microvolt = <1037500>;
++			opp-microvolt = <962500>;
+ 			clock-latency-ns = <100000>;
+ 		};
+ 		opp-1200000000 {
+ 			opp-hz = /bits/ 64 <1200000000>;
+-			opp-microvolt = <1062500>;
++			opp-microvolt = <987500>;
+ 			clock-latency-ns = <100000>;
+ 			opp-suspend;
+ 		};
+-		/* stock + 37 500 uV from here */
+ 		opp-1300000000 {
+ 			opp-hz = /bits/ 64 <1300000000>;
+-			opp-microvolt = <1125000>;
++			opp-microvolt = <1012500>;
+ 			clock-latency-ns = <100000>;
+ 		};
+ 		opp-1400000000 {
+ 			opp-hz = /bits/ 64 <1400000000>;
+-			opp-microvolt = <1150000>;
++			opp-microvolt = <1037500>;
+ 			clock-latency-ns = <100000>;
+ 		};
+ 		opp-1500000000 {
+ 			opp-hz = /bits/ 64 <1500000000>;
+-			opp-microvolt = <1175000>;
++			opp-microvolt = <1062500>;
+ 			clock-latency-ns = <100000>;
+ 		};
+ 	};
+@@ -165,12 +167,11 @@
+ &cpu7 { operating-points-v2 = <&cluster_a57_t810_opp_table>; };
+ 
+ /*
+- * The A57 cluster in the vendor kernel's state (decision D7,
+- * drivers/soc/samsung/exynos5433-atlas-asv.c): body bias level 8 in PMU
+- * BB_CON0, and EMA 3 in the cluster's EMA register (SYSREG_EGL + 0x330,
+- * 0x11810330), this chip's fused values as the stock kernel programs them
+- * (CPUFREQ.md P0: fuse word 0x33010008). Unit-specific, like the voltages.
+- * Built in, so both are set long before the cpufreq-dt module loads.
++ * The A57 cluster with body bias level 8 in PMU BB_CON0 and EMA 2 in the
++ * cluster's EMA register (SYSREG_EGL + 0x330, 0x11810330), the stock default
++ * for this chip's fused EMA fields 0/0 (drivers/soc/samsung/
++ * exynos5433-atlas-asv.c).  Built in, so both are set long before the
++ * cpufreq-dt module loads.
+  */
+ &soc {
+ 	atlas-asv@11810000 {
+@@ -178,7 +179,7 @@
+ 		reg = <0x11810000 0x1000>;
+ 		samsung,pmu-syscon = <&pmu_system_controller>;
+ 		samsung,abb-level = <8>;
+-		samsung,ema = <3>;
++		samsung,ema = <2>;
+ 		cpus = <&cpu4>, <&cpu5>, <&cpu6>, <&cpu7>;
+ 	};
+ };
+@@ -198,17 +199,21 @@
+  * was, probe cut 12.5 mV off a group 0 chip's BUCK3 (1 175 000 uV against
+  * a maximum of 1 162 500) and lifted the BUCK2 of the faster groups (6 to
+  * 15 of version 0, 8 to 15 of the others), by up to 87.5 mV (ASV-STUDY.md,
+- * R2.4.3).  So probe changes nothing on any chip of those tables, and the
+- * top of each range stays where the table needs it.  A chip of a table
+- * version the vendor's kernel does not map is not covered by any range.
++ * R2.4.3).  With this Group-7 table the ranges hold this chip's levels and
++ * those bootloader values: BUCK2 900 000 to 1 075 000 uV (the table 925 000
++ * to 1 062 500) and BUCK3 800 000 to 1 175 000 uV (the table 800 000 to
++ * 1 087 500).  So probe changes nothing on any chip of those tables, and
++ * the top of each range stays where the table or the bootloader needs it.
++ * A chip of a table version the vendor's kernel does not map is not covered
++ * by any range.
+  */
+ &buck2_reg {
+ 	regulator-min-microvolt = <900000>;
+-	regulator-max-microvolt = <1175000>;
++	regulator-max-microvolt = <1075000>;
+ };
+ 
+ &buck3_reg {
+-	regulator-min-microvolt = <875000>;
++	regulator-min-microvolt = <800000>;
+ 	regulator-max-microvolt = <1175000>;
+ };
+ 
+diff --git a/arch/arm/boot/dts/samsung/exynos5433-gts210wifi-gpu.dtsi b/arch/arm/boot/dts/samsung/exynos5433-gts210wifi-gpu.dtsi
+index 4c8ba62..f938b33 100644
+--- a/arch/arm/boot/dts/samsung/exynos5433-gts210wifi-gpu.dtsi
++++ b/arch/arm/boot/dts/samsung/exynos5433-gts210wifi-gpu.dtsi
+@@ -70,13 +70,11 @@
+ 	/*
+ 	 * GPU frequency scaling (simple_ondemand) on the vendor kernel's
+ 	 * levels, with the vendor's P, M and S for the G3D PLL.  Voltages:
+-	 * this chip's own stock G3D values (ASV table version 8, group 1,
+-	 * printed by stock at every boot; docs/hardware/GPU.md section 10.3)
+-	 * plus 37.5 mV, stock's cold margin: what stock itself programs on
+-	 * this chip at or below 19 C.  The 100-400 MHz bus-clock table of
+-	 * kernel #7 ran these voltages at 133-400 MHz on 2026-11-07.  Stock
+-	 * kept 700 MHz for its counter-driven boost and capped the rest at
+-	 * 600 MHz; simple_ondemand uses 700 MHz whenever the GPU is busy.
++	 * Samsung's v3 Group-7 G3D table (ASV-STUDY.md R2.2.3; this chip's
++	 * fuses read table version 8, G3D group 7/7/7), with no cold margin
++	 * for now.  Stock kept 700 MHz for its counter-driven boost and
++	 * capped the rest at 600 MHz; simple_ondemand uses 700 MHz whenever
++	 * the GPU is busy.
+ 	 */
+ 	operating-points-v2 = <&gpu_opp_table_pll>;
+ 	#cooling-cells = <2>;
+@@ -87,42 +85,42 @@
+ 
+ 		opp-160000000 {
+ 			opp-hz = /bits/ 64 <160000000>;
+-			opp-microvolt = <912500>;
++			opp-microvolt = <800000>;
+ 		};
+ 
+ 		opp-266000000 {
+ 			opp-hz = /bits/ 64 <266000000>;
+-			opp-microvolt = <925000>;
++			opp-microvolt = <812500>;
+ 		};
+ 
+ 		opp-350000000 {
+ 			opp-hz = /bits/ 64 <350000000>;
+-			opp-microvolt = <950000>;
++			opp-microvolt = <837500>;
+ 		};
+ 
+ 		opp-420000000 {
+ 			opp-hz = /bits/ 64 <420000000>;
+-			opp-microvolt = <975000>;
++			opp-microvolt = <862500>;
+ 		};
+ 
+ 		opp-500000000 {
+ 			opp-hz = /bits/ 64 <500000000>;
+-			opp-microvolt = <1000000>;
++			opp-microvolt = <887500>;
+ 		};
+ 
+ 		opp-550000000 {
+ 			opp-hz = /bits/ 64 <550000000>;
+-			opp-microvolt = <1025000>;
++			opp-microvolt = <925000>;
+ 		};
+ 
+ 		opp-600000000 {
+ 			opp-hz = /bits/ 64 <600000000>;
+-			opp-microvolt = <1075000>;
++			opp-microvolt = <975000>;
+ 		};
+ 
+ 		opp-700000000 {
+ 			opp-hz = /bits/ 64 <700000000>;
+-			opp-microvolt = <1175000>;
++			opp-microvolt = <1062500>;
+ 		};
+ 	};
+ };
+diff --git a/arch/arm/boot/dts/samsung/exynos5433-gts210wifi.dts b/arch/arm/boot/dts/samsung/exynos5433-gts210wifi.dts
+index c452938..6eb8ac1 100644
+--- a/arch/arm/boot/dts/samsung/exynos5433-gts210wifi.dts
++++ b/arch/arm/boot/dts/samsung/exynos5433-gts210wifi.dts
+@@ -957,7 +957,7 @@
+  * arch/arm/mach-exynos/asv-exynos5433_cal.c:484-495).
+  *
+  * on: 8 = ABB_X100 (mach/asv-exynos5_cal.h:108), 0x80000088.  This chip
+- *   has ASV table version 8 and G3D group 1 (stock boot logs: "ASV Table
++ *   has ASV table version 8 and G3D group 7 (stock boot logs: "ASV Table
+  *   Ver : 8", "[G3D] DEVFREQ: ...Khz, ABB 8" at all eight levels), so
+  *   stock takes abb_table_g3d_v3 (asv-exynos5433_cal.c:443-449), which is
+  *   8 at every frequency and group (mach/asv-exynos5433.h:344-355).  Table
+diff --git a/drivers/soc/samsung/Kconfig b/drivers/soc/samsung/Kconfig
+index adc2d72..e49f109 100644
+--- a/drivers/soc/samsung/Kconfig
++++ b/drivers/soc/samsung/Kconfig
+@@ -101,12 +101,13 @@ config EXYNOS5433_ATLAS_ASV
+ 	  and SRAM EMA the way the vendor kernel does, from a
+ 	  "samsung,exynos5433-atlas-asv" node: the bias once at boot, the
+ 	  EMA on each A57 as it comes online.  Mainline otherwise leaves the
+-	  bootloader's values, which on the Samsung SM-T810 are bypass and
+-	  EMA 2 where the stock kernel uses level 8 and EMA 3.
++	  bootloader's values, which on the Samsung SM-T810 are bypass for
++	  the body bias where the stock kernel uses level 8 and the same
++	  EMA 2 (the default for this chip's fused EMA fields 0/0).
+ 
+ 	  This option also holds a guard on the chip's ASV fuses.  A board
+ 	  file's CPU and GPU voltages are those of one chip (on the SM-T810:
+-	  ASV table version 8, group 1), and below what a chip of another
++	  ASV table version 8, group 7), and below what a chip of another
+ 	  version or group needs.  A "samsung,exynos5433-asv-fuses" node
+ 	  gives the SoC's ASV table base; early at boot the guard reads it,
+ 	  and on any other chip, or if it cannot be read, it takes
+diff --git a/drivers/soc/samsung/exynos5433-asv-guard-test.c b/drivers/soc/samsung/exynos5433-asv-guard-test.c
+index 448edab..5dbe8fb 100644
+--- a/drivers/soc/samsung/exynos5433-asv-guard-test.c
++++ b/drivers/soc/samsung/exynos5433-asv-guard-test.c
+@@ -79,19 +79,19 @@ struct need {
+ static const struct need needs[] = {
+ 	{ 2,  3,  4, 8 },	/* 0x1000400C [3:0]   table_ver   */
+ 	{ 2, 16,  1, 1 },	/* 0x1000400C [16]    group_fused */
+-	{ 2, 26,  3, 3 },	/* 0x1000400C [26:24] ema1        */
+-	{ 2, 30,  3, 3 },	/* 0x1000400C [30:28] ema2        */
+-	{ 0,  3,  4, 1 },	/* 0x10004000 [3:0]   egl_sg0     */
+-	{ 0,  7,  4, 1 },	/* 0x10004000 [7:4]   egl_sg1     */
+-	{ 0, 11,  4, 1 },	/* 0x10004000 [11:8]  egl_sg2     */
++	{ 2, 26,  3, 0 },	/* 0x1000400C [26:24] ema1        */
++	{ 2, 30,  3, 0 },	/* 0x1000400C [30:28] ema2        */
++	{ 0,  3,  4, 7 },	/* 0x10004000 [3:0]   egl_sg0     */
++	{ 0,  7,  4, 7 },	/* 0x10004000 [7:4]   egl_sg1     */
++	{ 0, 11,  4, 7 },	/* 0x10004000 [11:8]  egl_sg2     */
+ 	{ 0, 15,  4, 0 },	/* 0x10004000 [15:12] egl_lock    */
+-	{ 0, 19,  4, 1 },	/* 0x10004000 [19:16] kfc_sg0     */
+-	{ 0, 23,  4, 1 },	/* 0x10004000 [23:20] kfc_sg1     */
+-	{ 0, 27,  4, 1 },	/* 0x10004000 [27:24] kfc_sg2     */
++	{ 0, 19,  4, 7 },	/* 0x10004000 [19:16] kfc_sg0     */
++	{ 0, 23,  4, 7 },	/* 0x10004000 [23:20] kfc_sg1     */
++	{ 0, 27,  4, 7 },	/* 0x10004000 [27:24] kfc_sg2     */
+ 	{ 0, 31,  4, 0 },	/* 0x10004000 [31:28] kfc_lock    */
+-	{ 1,  3,  4, 1 },	/* 0x10004004 [3:0]   g3d_sg0     */
+-	{ 1,  7,  4, 1 },	/* 0x10004004 [7:4]   g3d_sg1     */
+-	{ 1, 11,  4, 1 },	/* 0x10004004 [11:8]  g3d_sg2     */
++	{ 1,  3,  4, 7 },	/* 0x10004004 [3:0]   g3d_sg0     */
++	{ 1,  7,  4, 7 },	/* 0x10004004 [7:4]   g3d_sg1     */
++	{ 1, 11,  4, 7 },	/* 0x10004004 [11:8]  g3d_sg2     */
+ 	{ 1, 15,  4, 0 },	/* 0x10004004 [15:12] g3d_lock    */
+ 	{ 3, 20,  1, 0 },	/* 0x10004010 [20]    is_fs_abb   */
+ 	{ 4, 21,  1, 0 },	/* 0x1000403C [21]    max_limit   */
+@@ -162,15 +162,16 @@ static int oracle(const u32 *w)
+ /* ------------------------------------------------------------------ */
+ 
+ /*
+- * The reference chip, as the study records it (R2.1.2, R2.4.1): table
+- * version 8, group 1 in every subgroup, lock 0, EMA 3 in both fields, the
+- * fused body bias and the frequency limit off.
++ * This chip, as its fuses read (and the study records the reference chip,
++ * R2.1.2, R2.4.1): table version 8, group 7 in every subgroup, lock 0,
++ * EMA 0 in both fields (stock defaults 0 to 2), the fused body bias and
++ * the frequency limit off.
+  */
+ static void reference(u32 *w)
+ {
+-	w[EXYNOS5433_ASV_W_CPU] = 0x01110111;
+-	w[EXYNOS5433_ASV_W_G3D] = 0x00000111;
+-	w[EXYNOS5433_ASV_W_CFG] = 0x33010008;
++	w[EXYNOS5433_ASV_W_CPU] = 0x07770777;
++	w[EXYNOS5433_ASV_W_G3D] = 0x00000777;
++	w[EXYNOS5433_ASV_W_CFG] = 0x00010008;
+ 	w[EXYNOS5433_ASV_W_ABB] = 0x00000000;
+ 	w[EXYNOS5433_ASV_W_LIM] = 0x00000000;
+ }
+@@ -222,15 +223,16 @@ static void check_reference_chip(const u32 *base, unsigned long *cases)
+ 
+ 	/* Its fields, decoded, are those of the study. */
+ 	exynos5433_asv_decode(base, &info);
+-	if (info.table_ver != 8 || info.group_fused != 1 || info.ema1 != 3 ||
+-	    info.ema2 != 3 || info.is_fs_abb != 0 || info.max_limit != 0 ||
++	if (info.table_ver != 8 || info.group_fused != 1 || info.ema1 != 0 ||
++	    info.ema2 != 0 || info.is_fs_abb != 0 || info.max_limit != 0 ||
+ 	    info.egl_lock != 0 || info.kfc_lock != 0 || info.g3d_lock != 0)
+ 		fail("decode of the reference words: a version, flag or lock", base,
+ 		     info.table_ver, 8);
+ 	for (i = 0; i < 3; i++)
+-		if (info.egl_sg[i] != 1 || info.kfc_sg[i] != 1 || info.g3d_sg[i] != 1)
++		if (info.egl_sg[i] != 7 || info.kfc_sg[i] != 7 ||
++		    info.g3d_sg[i] != 7)
+ 			fail("decode of the reference words: a group", base,
+-			     info.egl_sg[i], 1);
++			     info.egl_sg[i], 7);
+ }
+ 
+ int main(void)
+diff --git a/drivers/soc/samsung/exynos5433-asv-guard.h b/drivers/soc/samsung/exynos5433-asv-guard.h
+index 7dbd812..d18ba09 100644
+--- a/drivers/soc/samsung/exynos5433-asv-guard.h
++++ b/drivers/soc/samsung/exynos5433-asv-guard.h
+@@ -3,8 +3,9 @@
+  * Exynos5433: is this chip the one the board's voltages were taken from?
+  *
+  * The SM-T810 board files (exynos5433-gts210wifi-cpufreq.dtsi, -gpu.dtsi)
+- * carry the CPU and GPU voltages of one chip: ASV table version 8, group 1
+- * in every domain.  On a chip of another version or group some of them are
++ * carry the CPU and GPU voltages of one chip: ASV table version 8, group 7
++ * in every domain, with fused EMA fields 0/0 (which stock defaults to 2).
++ * On a chip of another version or group some of them are
+  * below that chip's own stock voltages.  This decides, from the chip's ASV
+  * fuses, whether those values may be used.  Nothing here touches hardware:
+  * the caller reads the fuses and passes the five words in.
+@@ -104,7 +105,7 @@ exynos5433_asv_decode(const u32 *words, struct exynos5433_asv_info *info)
+  * without error, and 0 for everything else.  A caller that cannot have the
+  * answer passes words it could not read, and gets 0.
+  *
+- * This is R2.4.2 with the strict choices:
++ * This is R2.4.2's strict choices, applied to this chip's Group-7 values:
+  *  - no word 0xffffffff: a fuse area that cannot be read comes up as all
+  *    ones, which is not a chip (R2.4.2, "All 5 words readable (and !=
+  *    0xFFFFFFFF)");
+@@ -112,14 +113,13 @@ exynos5433_asv_decode(const u32 *words, struct exynos5433_asv_info *info)
+  *    "Conservative choice"; R2.5, items 2 and 3);
+  *  - group_fused == 1: an unfused chip takes its groups from another path,
+  *    which can give group 0 (R2.4.2);
+- *  - every group == 1: group 0 needs 12.5 mV more than the board's values at
+- *    every frequency; the higher groups need less, and are refused as well so
+- *    that no chip runs above its own voltage (R2.4.2, "Overvolt / thermal
+- *    note");
++ *  - every group == 7: the board's voltages are Samsung's v3 Group-7 table
++ *    (R2.2); another group's table differs at the same frequency, so every
++ *    other group is refused as well (R2.4.2, "Overvolt / thermal note");
+  *  - every lock == 0: a fused voltage floor is not met by the board's values
+  *    (R2.4.2);
+- *  - ema1 == 3 and ema2 == 3: the board sets A57 EMA 3, the fused value of
+- *    the reference chip (R2.4.2);
++ *  - ema1 == 0 and ema2 == 0: the board sets A57 EMA 2, which is what stock
++ *    uses for this chip's fused EMA fields 0/0 (R2.4.2; R2.1.1);
+  *  - is_fs_abb == 0: fused body bias replaces the tables the board's levels
+  *    come from (R2.4.2);
+  *  - max_limit == 0: a limited A57 must not run the board's levels (R2.4.2).
+@@ -139,7 +139,7 @@ static __always_inline int exynos5433_asv_reference(const u32 *words)
+ 
+ 	if (info.table_ver != 8 || info.group_fused != 1)
+ 		return 0;
+-	if (info.ema1 != 3 || info.ema2 != 3)
++	if (info.ema1 != 0 || info.ema2 != 0)
+ 		return 0;
+ 	if (info.is_fs_abb != 0 || info.max_limit != 0)
+ 		return 0;
+@@ -147,8 +147,8 @@ static __always_inline int exynos5433_asv_reference(const u32 *words)
+ 		return 0;
+ 
+ 	for (i = 0; i < 3; i++) {
+-		if (info.egl_sg[i] != 1 || info.kfc_sg[i] != 1 ||
+-		    info.g3d_sg[i] != 1)
++		if (info.egl_sg[i] != 7 || info.kfc_sg[i] != 7 ||
++		    info.g3d_sg[i] != 7)
+ 			return 0;
+ 	}
+ 
+diff --git a/drivers/soc/samsung/exynos5433-atlas-asv.c b/drivers/soc/samsung/exynos5433-atlas-asv.c
+index 023d348..e9a8770 100644
+--- a/drivers/soc/samsung/exynos5433-atlas-asv.c
++++ b/drivers/soc/samsung/exynos5433-atlas-asv.c
+@@ -10,12 +10,13 @@
+  * (bnuuyloader, t810/docs/); the section numbers below are its own.
+  *
+  * The board's device tree carries the CPU and GPU voltages of one chip: ASV
+- * table version 8, group 1 in every domain (exynos5433-gts210wifi-cpufreq.dtsi,
++ * table version 8, group 7 in every domain, with fused EMA fields 0/0
++ * (which stock defaults to 2) (exynos5433-gts210wifi-cpufreq.dtsi,
+  * -gpu.dtsi).  The stock kernel reads each chip's own fuses and gives it its
+  * own voltages; on a chip of another version or group, some of the board's
+  * values are below what that chip needs.  Three things in this kernel apply
+  * them: the cpufreq-dt module, the panfrost module, and the two built-in
+- * drivers that write the reference chip's body bias and EMA (this file and
++ * drivers that write the board's body bias and EMA levels (this file and
+  * exynos5433-g3d-abb.c).
+  *
+  * So this file reads the fuses once, early, and decides (exynos5433-asv-guard.h
+@@ -48,11 +49,12 @@
+  *
+  * On the SM-T810 the bootloader leaves the A57 body bias in bypass
+  * (PMU BB_CON0 = 0) and EMA 2 in both fields of the cluster's EMA register,
+- * where the stock kernel runs this chip with level 8 and EMA 3 at every A57
+- * voltage it uses (omarchy-tab-s2 docs/hardware/CPUFREQ.md, P0 and
+- * decision D7).  That state is proven at 1.2 GHz only, the one A57 level
+- * mainline ran until now; the levels around it are qualified in the
+- * vendor's state, which this driver restores:
++ * while the stock kernel runs this chip with level 8 and EMA 2 (the default
++ * for its fused EMA fields 0/0) at every A57 voltage it uses
++ * (omarchy-tab-s2 docs/hardware/CPUFREQ.md, P0 and decision D7).  That
++ * state is proven at 1.2 GHz only, the one A57 level mainline ran until
++ * now; the levels around it are qualified in the vendor's state, which this
++ * driver restores:
+  *
+  *  - body bias: written once at probe.  The PMU is always on, so the value
+  *    holds while the cluster is powered off by CPU hotplug.
+-- 
+2.56.1.windows.2
+
