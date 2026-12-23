@@ -1,5 +1,5 @@
 #!/bin/sh
-# Minimal embedded ARM64 initramfs for SM-T810 Debian ARM64 (v4)
+# Minimal embedded ARM64 initramfs for SM-T810 Debian ARM64 (v5)
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
@@ -9,9 +9,11 @@ mkdir -p /run/t810/userdata /newroot /dev/pts
 mount -t tmpfs tmpfs /run 2>/dev/null || true
 mkdir -p /run/t810/userdata
 
+INIT_LOG=""
 log() {
     echo "<6>t810-debian-init: $1" > /dev/kmsg 2>/dev/null || true
     echo "t810-debian-init: $1" > /dev/tty0 2>/dev/null || true
+    [ -n "$INIT_LOG" ] && echo "t810-debian-init: $1" >> "$INIT_LOG" 2>/dev/null || true
 }
 
 start_usb_rndis() {
@@ -73,7 +75,7 @@ fail_and_reboot() {
     while true; do sleep 60; done
 }
 
-log "starting SM-T810 Debian ARM64 initramfs v4"
+log "starting SM-T810 Debian ARM64 initramfs v5"
 
 # Find USERDATA partition (normally /dev/mmcblk0p22 on SM-T810)
 DATA_DEV=""
@@ -125,6 +127,10 @@ mount -t ext4 -o rw,noatime /dev/loop0 /newroot || fail_and_reboot "cannot mount
 
 LINUX_DIR="/run/t810/userdata/media/0/linux"
 [ -d "$LINUX_DIR" ] || LINUX_DIR="/run/t810/userdata/linux"
+if [ -d "$LINUX_DIR" ]; then
+    INIT_LOG="$LINUX_DIR/init.log"
+    echo "=== boot init v5 ===" > "$INIT_LOG" 2>/dev/null || true
+fi
 
 # 1. Set display brightness to ~75% immediately (ANA38401 boots very dim)
 for bl in /sys/class/backlight/*; do
@@ -172,7 +178,15 @@ if [ -s "$LINUX_DIR/authorized_keys" ] && [ -d /newroot/home/tablet ]; then
     log "installed SSH authorized_keys for tablet"
 fi
 
-# 5. Disable hall-sensor lid suspend & idle suspend (fixes 30s sleep: dryrun loop)
+# 5. Fix watchdog ping cadence (<32s Exynos 5433 HW limit), disable lid/idle suspend,
+#    unmask getty@tty1 and temporarily mask greetd so console stays bright until SSH is live
+mkdir -p /newroot/etc/systemd/system.conf.d
+cat > /newroot/etc/systemd/system.conf.d/t810-watchdog.conf <<'WDT_EOF'
+[Manager]
+RuntimeWatchdogSec=10s
+RebootWatchdogSec=30s
+WDT_EOF
+
 mkdir -p /newroot/etc/systemd/logind.conf.d
 cat > /newroot/etc/systemd/logind.conf.d/90-t810-lid.conf <<'LOGIND_EOF'
 [Login]
@@ -183,7 +197,8 @@ IdleAction=ignore
 LOGIND_EOF
 
 if [ -d /newroot/etc/systemd/system ]; then
-    for unit in suspend.target sleep.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target getty@tty1.service; do
+    rm -f /newroot/etc/systemd/system/getty@tty1.service
+    for unit in suspend.target sleep.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target greetd.service; do
         ln -sf /dev/null "/newroot/etc/systemd/system/$unit"
     done
 fi
@@ -251,34 +266,38 @@ cat > /newroot/etc/udev/rules.d/90-t810-backlight.rules <<'BL_RULE_EOF'
 ACTION=="add", SUBSYSTEM=="backlight", RUN+="/bin/sh -c 'M=$(cat /sys$devpath/max_brightness 2>/dev/null || echo 0); [ \"$M\" -gt 1 ] && echo $((M*3/4)) > /sys$devpath/brightness'"
 BL_RULE_EOF
 
-# 8. Windows-compatible USB RNDIS gadget (MSFT100 + fixed MAC + UDC wait + udhcpd lease file)
+# 8. Windows-compatible USB RNDIS gadget (omarchy VID/PID + MSFT100 write order + persistent trace log)
 cat > /newroot/usr/local/sbin/t810-usb-rndis <<'RNDIS_EOF'
 #!/bin/sh
 set -u
+LOG=/run/t810/userdata/media/0/linux/rndis.log
+[ -d /run/t810/userdata/media/0/linux ] && exec >>"$LOG" 2>&1
+set -x
+date || true
 mkdir -p /sys/kernel/config
 mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config || exit 1
 
 G=/sys/kernel/config/usb_gadget/g1
 if [ ! -d "$G" ]; then
     mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/rndis.usb0" || exit 1
-    echo 0x1d6b > "$G/idVendor"
-    echo 0x0104 > "$G/idProduct"
+    echo 0x05ac > "$G/idVendor"
+    echo 0x0a14 > "$G/idProduct"
     echo 0x0100 > "$G/bcdDevice"
     echo 0x0200 > "$G/bcdUSB"
-    echo 0xEF > "$G/bDeviceClass"
-    echo 0x02 > "$G/bDeviceSubClass"
-    echo 0x01 > "$G/bDeviceProtocol"
-    echo "sm-t810" > "$G/strings/0x409/serialnumber"
+    echo "0123456789ABCDEF" > "$G/strings/0x409/serialnumber"
     echo "Samsung" > "$G/strings/0x409/manufacturer"
-    echo "SM-T810 Debian" > "$G/strings/0x409/product"
+    echo "SM-T810 RNDIS" > "$G/strings/0x409/product"
     echo "RNDIS" > "$G/configs/c.1/strings/0x409/configuration"
     echo "a6:bf:b3:3c:ae:98" > "$G/functions/rndis.usb0/dev_addr" 2>/dev/null || true
     echo "a6:bf:b3:3c:ae:99" > "$G/functions/rndis.usb0/host_addr" 2>/dev/null || true
-    echo 1 > "$G/os_desc/use" 2>/dev/null || true
-    echo 0xcd > "$G/os_desc/b_vendor_code" 2>/dev/null || true
-    echo "MSFT100" > "$G/os_desc/qw_sign" 2>/dev/null || true
     echo "RNDIS" > "$G/functions/rndis.usb0/os_desc/interface.rndis/compatible_id" 2>/dev/null || true
     echo "5162001" > "$G/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id" 2>/dev/null || true
+    mkdir -p "$G/os_desc" 2>/dev/null || true
+    if [ "$(cat "$G/os_desc/use" 2>/dev/null)" != "1" ]; then
+        echo "MSFT100" > "$G/os_desc/qw_sign" 2>/dev/null || true
+        echo "0xbc" > "$G/os_desc/b_vendor_code" 2>/dev/null || true
+        echo "1" > "$G/os_desc/use" 2>/dev/null || true
+    fi
     [ ! -L "$G/configs/c.1/rndis.usb0" ] && ln -s "$G/functions/rndis.usb0" "$G/configs/c.1/"
     [ ! -L "$G/os_desc/c.1" ] && ln -s "$G/configs/c.1" "$G/os_desc/" 2>/dev/null || true
 fi
@@ -326,6 +345,7 @@ opt router 172.16.42.1
 opt subnet 255.255.255.0
 opt lease 3600
 CONF
+sync
 exec udhcpd -f /run/t810-udhcpd.conf
 RNDIS_EOF
 chmod 755 /newroot/usr/local/sbin/t810-usb-rndis
@@ -345,6 +365,44 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 RNDIS_SVC_EOF
+
+# 8b. Persistent boot diagnostic log to USERDATA (safety net if USB RNDIS fails)
+cat > /newroot/usr/local/sbin/t810-bootlog <<'BOOTLOG_BIN_EOF'
+#!/bin/sh
+LOG=/run/t810/userdata/media/0/linux/boot.log
+[ -d /run/t810/userdata/media/0/linux ] || exit 0
+sleep 3
+{
+    echo "=== uname ==="; uname -a
+    echo "=== uptime ==="; uptime
+    echo "=== failed ==="; systemctl --failed --no-pager 2>&1
+    echo "=== status ==="; systemctl status ssh t810-usb-rndis t810-kboot-mark NetworkManager --no-pager 2>&1
+    echo "=== sys ==="; ls -la /sys/class/udc /sys/class/net /dev/dri /sys/class/backlight 2>&1
+    echo "=== ip ==="; ip a 2>&1
+    echo "=== nmcli ==="; nmcli device status 2>&1
+    echo "=== dmesg tail ==="; dmesg | tail -n 120 2>&1
+} > "$LOG" 2>&1
+sync
+exit 0
+BOOTLOG_BIN_EOF
+chmod 755 /newroot/usr/local/sbin/t810-bootlog
+
+cat > /newroot/etc/systemd/system/t810-bootlog.service <<'BOOTLOG_SVC_EOF'
+[Unit]
+Description=Write SM-T810 boot diagnostics to USERDATA/media/0/linux/boot.log
+After=t810-usb-rndis.service ssh.service t810-kboot-mark.service
+Wants=t810-usb-rndis.service ssh.service t810-kboot-mark.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/t810-bootlog
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+BOOTLOG_SVC_EOF
+mkdir -p /newroot/etc/systemd/system/multi-user.target.wants
+ln -sf ../t810-bootlog.service /newroot/etc/systemd/system/multi-user.target.wants/t810-bootlog.service
 
 # 9. Cycle-free KBOOT: up marker (raises printk to 4, waits for ssh + RNDIS, sets 75% brightness)
 cat > /newroot/usr/local/sbin/t810-kboot-mark <<'MARK_BIN_EOF'

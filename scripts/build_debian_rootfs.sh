@@ -57,8 +57,8 @@ EOF
 mkdir -p "$MNT/etc/systemd/system.conf.d"
 cat > "$MNT/etc/systemd/system.conf.d/t810-watchdog.conf" <<'EOF'
 [Manager]
-RuntimeWatchdogSec=60s
-RebootWatchdogSec=2min
+RuntimeWatchdogSec=10s
+RebootWatchdogSec=30s
 EOF
 
 # Disable hall-sensor lid suspend & idle suspend
