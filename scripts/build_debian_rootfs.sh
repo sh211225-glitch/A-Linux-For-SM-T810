@@ -61,16 +61,50 @@ RuntimeWatchdogSec=60s
 RebootWatchdogSec=2min
 EOF
 
-# kboot-t810 2-boot ledger marker service
+# Disable hall-sensor lid suspend & idle suspend
+mkdir -p "$MNT/etc/systemd/logind.conf.d"
+cat > "$MNT/etc/systemd/logind.conf.d/90-t810-lid.conf" <<'EOF'
+[Login]
+HandleLidSwitch=ignore
+HandleLidSwitchExternalPower=ignore
+HandleLidSwitchDocked=ignore
+IdleAction=ignore
+EOF
+
+# NetworkManager: leave USB RNDIS alone
+mkdir -p "$MNT/etc/NetworkManager/conf.d"
+cat > "$MNT/etc/NetworkManager/conf.d/10-usb-rndis-unmanaged.conf" <<'EOF'
+[keyfile]
+unmanaged-devices=interface-name:usb0;interface-name:rndis0;interface-name:ecm0
+EOF
+
+# kboot-t810 2-boot ledger marker script & cycle-free service
+cat > "$MNT/usr/local/sbin/t810-kboot-mark" <<'EOF'
+#!/bin/sh
+set -u
+if read -r level _ </proc/sys/kernel/printk 2>/dev/null; then
+    case "$level" in
+        '' | *[!0-9]*) ;;
+        *) [ "$level" -lt 4 ] && echo "4 4 1 7" >/proc/sys/kernel/printk 2>/dev/null || true ;;
+    esac
+fi
+printf '<3>KBOOT: up\n' > /dev/kmsg || exit 1
+exit 0
+EOF
+chmod +x "$MNT/usr/local/sbin/t810-kboot-mark"
+
 cat > "$MNT/etc/systemd/system/t810-kboot-mark.service" <<'EOF'
 [Unit]
 Description=Mark SM-T810 kboot-t810 boot as healthy in sec_log
-After=multi-user.target
+Wants=ssh.service t810-usb-rndis.service
+After=ssh.service t810-usb-rndis.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'echo "<3>KBOOT: up" > /dev/kmsg'
+ExecStart=/usr/local/sbin/t810-kboot-mark
 RemainAfterExit=yes
+Restart=on-failure
+RestartSec=2
 
 [Install]
 WantedBy=multi-user.target
@@ -142,7 +176,7 @@ cat > "$MNT/etc/greetd/config.toml" <<'EOF'
 vt = 1
 
 [default_session]
-command = "labwc"
+command = "dbus-run-session labwc"
 user = "tablet"
 EOF
 
@@ -174,6 +208,7 @@ if [ -d "/lib/modules/${KERNEL_RELEASE}" ]; then
 fi
 
 systemctl enable ssh NetworkManager bluetooth earlyoom zramswap greetd t810-kboot-mark t810-usb-rndis
+systemctl mask suspend.target sleep.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target getty@tty1.service
 CHROOT_EOF
 
 cleanup

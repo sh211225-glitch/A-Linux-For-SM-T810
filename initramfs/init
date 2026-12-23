@@ -1,5 +1,5 @@
 #!/bin/sh
-# Minimal embedded ARM64 initramfs for SM-T810 Debian ARM64
+# Minimal embedded ARM64 initramfs for SM-T810 Debian ARM64 (v4)
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
@@ -18,20 +18,49 @@ start_usb_rndis() {
     mkdir -p /sys/kernel/config 2>/dev/null || true
     mount -t configfs none /sys/kernel/config 2>/dev/null || true
     G=/sys/kernel/config/usb_gadget/g1
-    if [ -d /sys/kernel/config/usb_gadget ] && [ ! -d "$G" ]; then
-        mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/rndis.usb0"
-        echo 0x1d6b > "$G/idVendor"
-        echo 0x0104 > "$G/idProduct"
-        echo "sm-t810" > "$G/strings/0x409/serialnumber"
-        echo "Samsung" > "$G/strings/0x409/manufacturer"
-        echo "SM-T810 Debian Recovery" > "$G/strings/0x409/product"
-        echo "RNDIS" > "$G/configs/c.1/strings/0x409/configuration"
-        ln -s "$G/functions/rndis.usb0" "$G/configs/c.1/" 2>/dev/null || true
-        UDC="$(ls /sys/class/udc 2>/dev/null | head -n 1)"
-        [ -n "$UDC" ] && echo "$UDC" > "$G/UDC" 2>/dev/null || true
+    if [ -d /sys/kernel/config/usb_gadget ]; then
+        if [ ! -d "$G" ]; then
+            mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/rndis.usb0"
+            echo 0x1d6b > "$G/idVendor"
+            echo 0x0104 > "$G/idProduct"
+            echo 0x0100 > "$G/bcdDevice"
+            echo 0x0200 > "$G/bcdUSB"
+            echo 0xEF > "$G/bDeviceClass"
+            echo 0x02 > "$G/bDeviceSubClass"
+            echo 0x01 > "$G/bDeviceProtocol"
+            echo "sm-t810" > "$G/strings/0x409/serialnumber"
+            echo "Samsung" > "$G/strings/0x409/manufacturer"
+            echo "SM-T810 Debian Recovery" > "$G/strings/0x409/product"
+            echo "RNDIS" > "$G/configs/c.1/strings/0x409/configuration"
+            echo "a6:bf:b3:3c:ae:98" > "$G/functions/rndis.usb0/dev_addr" 2>/dev/null || true
+            echo "a6:bf:b3:3c:ae:99" > "$G/functions/rndis.usb0/host_addr" 2>/dev/null || true
+            echo 1 > "$G/os_desc/use" 2>/dev/null || true
+            echo 0xcd > "$G/os_desc/b_vendor_code" 2>/dev/null || true
+            echo "MSFT100" > "$G/os_desc/qw_sign" 2>/dev/null || true
+            echo "RNDIS" > "$G/functions/rndis.usb0/os_desc/interface.rndis/compatible_id" 2>/dev/null || true
+            echo "5162001" > "$G/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id" 2>/dev/null || true
+            [ ! -L "$G/configs/c.1/rndis.usb0" ] && ln -s "$G/functions/rndis.usb0" "$G/configs/c.1/" 2>/dev/null || true
+            [ ! -L "$G/os_desc/c.1" ] && ln -s "$G/configs/c.1" "$G/os_desc/" 2>/dev/null || true
+        fi
+        w=0
+        UDC=""
+        while [ "$w" -lt 15 ]; do
+            UDC="$(ls /sys/class/udc 2>/dev/null | head -n 1)"
+            [ -n "$UDC" ] && break
+            sleep 1
+            w=$((w + 1))
+        done
+        if [ -n "$UDC" ] && [ -z "$(cat "$G/UDC" 2>/dev/null)" ]; then
+            echo "$UDC" > "$G/UDC" 2>/dev/null || true
+        fi
         sleep 1
-        ip addr add 172.16.42.1/24 dev usb0 2>/dev/null || ifconfig usb0 172.16.42.1 netmask 255.255.255.0 up 2>/dev/null || true
-        ip link set usb0 up 2>/dev/null || true
+        IFACE="$(cat "$G/functions/rndis.usb0/ifname" 2>/dev/null || true)"
+        [ -n "$IFACE" ] || IFACE="usb0"
+        [ -e "/sys/class/net/$IFACE" ] || IFACE="rndis0"
+        if [ -e "/sys/class/net/$IFACE" ]; then
+            ip addr add 172.16.42.1/24 dev "$IFACE" 2>/dev/null || ifconfig "$IFACE" 172.16.42.1 netmask 255.255.255.0 up 2>/dev/null || true
+            ip link set "$IFACE" up 2>/dev/null || true
+        fi
     fi
 }
 
@@ -44,7 +73,7 @@ fail_and_reboot() {
     while true; do sleep 60; done
 }
 
-log "starting SM-T810 Debian ARM64 initramfs"
+log "starting SM-T810 Debian ARM64 initramfs v4"
 
 # Find USERDATA partition (normally /dev/mmcblk0p22 on SM-T810)
 DATA_DEV=""
@@ -94,6 +123,9 @@ mount -t ext4 -o rw,noatime /dev/loop0 /newroot || fail_and_reboot "cannot mount
 
 [ -x /newroot/sbin/init ] || fail_and_reboot "/sbin/init missing in rootfs"
 
+LINUX_DIR="/run/t810/userdata/media/0/linux"
+[ -d "$LINUX_DIR" ] || LINUX_DIR="/run/t810/userdata/linux"
+
 # 1. Set display brightness to ~75% immediately (ANA38401 boots very dim)
 for bl in /sys/class/backlight/*; do
     [ -d "$bl" ] || continue
@@ -107,8 +139,22 @@ for bl in /sys/class/backlight/*; do
     fi
 done
 
-# 2. Copy staged SM-T810 vendor firmware (Wi-Fi, BT, MFC) into rootfs once
-VF_SRC="/run/t810/userdata/media/0/linux/vendor-firmware"
+# 2. Unpack matching kernel modules once (for CONFIG_LOCALVERSION="-t810")
+KREL="$(uname -r 2>/dev/null || true)"
+MOD_TGZ="$LINUX_DIR/modules.tar.gz"
+if [ -n "$KREL" ] && [ -f "$MOD_TGZ" ] && [ ! -f "/newroot/lib/modules/$KREL/.t810_v4" ]; then
+    log "unpacking modules.tar.gz for $KREL"
+    if tar -xzf "$MOD_TGZ" -C /newroot; then
+        mkdir -p "/newroot/lib/modules/$KREL"
+        touch "/newroot/lib/modules/$KREL/.t810_v4"
+        log "modules unpacked for $KREL"
+    else
+        log "WARNING: tar failed unpacking $MOD_TGZ"
+    fi
+fi
+
+# 3. Copy staged SM-T810 vendor firmware (Wi-Fi, BT, MFC) into rootfs
+VF_SRC="$LINUX_DIR/vendor-firmware"
 if [ -d "$VF_SRC/brcm" ] && [ ! -s /newroot/lib/firmware/brcm/brcmfmac4358-pcie.bin ]; then
     mkdir -p /newroot/lib/firmware/brcm
     cp -f "$VF_SRC/brcm/"* /newroot/lib/firmware/brcm/ 2>/dev/null || true
@@ -116,16 +162,105 @@ if [ -d "$VF_SRC/brcm" ] && [ ! -s /newroot/lib/firmware/brcm/brcmfmac4358-pcie.
     log "installed SM-T810 vendor firmware (Wi-Fi/BT/MFC)"
 fi
 
-# 3. Ensure Windows-compatible USB RNDIS gadget (MSFT100 os_desc + IAD class 0xEF/0x02/0x01)
-if [ -d /newroot/usr/local/sbin ]; then
-    cat > /newroot/usr/local/sbin/t810-usb-rndis <<'RNDIS_EOF'
+# 4. Stage SSH public key for passwordless tablet@172.16.42.1 login
+if [ -s "$LINUX_DIR/authorized_keys" ] && [ -d /newroot/home/tablet ]; then
+    mkdir -p /newroot/home/tablet/.ssh
+    cp -f "$LINUX_DIR/authorized_keys" /newroot/home/tablet/.ssh/authorized_keys
+    chmod 700 /newroot/home/tablet/.ssh
+    chmod 600 /newroot/home/tablet/.ssh/authorized_keys
+    chown -R 1000:1000 /newroot/home/tablet/.ssh
+    log "installed SSH authorized_keys for tablet"
+fi
+
+# 5. Disable hall-sensor lid suspend & idle suspend (fixes 30s sleep: dryrun loop)
+mkdir -p /newroot/etc/systemd/logind.conf.d
+cat > /newroot/etc/systemd/logind.conf.d/90-t810-lid.conf <<'LOGIND_EOF'
+[Login]
+HandleLidSwitch=ignore
+HandleLidSwitchExternalPower=ignore
+HandleLidSwitchDocked=ignore
+IdleAction=ignore
+LOGIND_EOF
+
+if [ -d /newroot/etc/systemd/system ]; then
+    for unit in suspend.target sleep.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target getty@tty1.service; do
+        ln -sf /dev/null "/newroot/etc/systemd/system/$unit"
+    done
+fi
+
+# 6. NetworkManager drop-ins (unmanage USB RNDIS, preserve Wi-Fi MAC, disable PMF, powersave)
+mkdir -p /newroot/etc/NetworkManager/conf.d
+cat > /newroot/etc/NetworkManager/conf.d/10-usb-rndis-unmanaged.conf <<'NM_USB_EOF'
+[keyfile]
+unmanaged-devices=interface-name:usb0;interface-name:rndis0;interface-name:ecm0
+NM_USB_EOF
+
+cat > /newroot/etc/NetworkManager/conf.d/20-t810-wifi-mac.conf <<'NM_MAC_EOF'
+[connection-t810-wifi]
+match-device=driver:brcmfmac
+wifi.cloned-mac-address=preserve
+NM_MAC_EOF
+
+cat > /newroot/etc/NetworkManager/conf.d/21-t810-wifi-no-pmf.conf <<'NM_PMF_EOF'
+[connection-t810-wifi-no-pmf]
+match-device=driver:brcmfmac
+wifi-sec.pmf=1
+NM_PMF_EOF
+
+cat > /newroot/etc/NetworkManager/conf.d/22-t810-wifi-powersave.conf <<'NM_PS_EOF'
+[connection-t810-wifi-powersave]
+match-device=driver:brcmfmac
+wifi.powersave=3
+NM_PS_EOF
+
+# 7. Udev rules: stable Wi-Fi MAC from eMMC CID + 75% backlight on probe
+mkdir -p /newroot/etc/udev/rules.d /newroot/usr/local/sbin
+cat > /newroot/etc/udev/rules.d/90-t810-wifi-addr.rules <<'WIFI_RULE_EOF'
+ACTION=="add", SUBSYSTEM=="net", DRIVERS=="brcmfmac", RUN+="/usr/local/sbin/t810-wifi-addr %E{IFINDEX}"
+WIFI_RULE_EOF
+
+cat > /newroot/usr/local/sbin/t810-wifi-addr <<'WIFI_ADDR_EOF'
 #!/bin/sh
-set -e
+set -eu
+log() { logger -t t810-wifi-addr "$*" 2>/dev/null || echo "t810-wifi-addr: $*"; }
+ifc=""
+for d in /sys/class/net/*; do
+    [ "$(cat "$d/ifindex" 2>/dev/null)" = "${1:-}" ] && ifc=${d##*/}
+done
+[ -n "$ifc" ] || exit 0
+if ! cid=$(cat /sys/block/mmcblk0/device/cid 2>/dev/null) || [ -z "$cid" ]; then
+    log "no eMMC CID, $ifc keeps its address"
+    exit 0
+fi
+h=$(printf 't810-wifi-addr:%s' "$cid" | sha256sum | cut -c1-12)
+b0=$(( (0x$(printf '%s' "$h" | cut -c1-2) & 0xfc) | 0x02 ))
+addr=$(printf '%02x' "$b0")
+for c in 3 5 7 9 11; do
+    addr=$addr:$(printf '%s' "$h" | cut -c"$c-$((c + 1))")
+done
+if ip link set dev "$ifc" address "$addr"; then
+    log "$ifc: generated address set"
+else
+    log "$ifc: setting generated address failed"
+    exit 1
+fi
+WIFI_ADDR_EOF
+chmod 755 /newroot/usr/local/sbin/t810-wifi-addr
+
+cat > /newroot/etc/udev/rules.d/90-t810-backlight.rules <<'BL_RULE_EOF'
+ACTION=="add", SUBSYSTEM=="backlight", RUN+="/bin/sh -c 'M=$(cat /sys$devpath/max_brightness 2>/dev/null || echo 0); [ \"$M\" -gt 1 ] && echo $((M*3/4)) > /sys$devpath/brightness'"
+BL_RULE_EOF
+
+# 8. Windows-compatible USB RNDIS gadget (MSFT100 + fixed MAC + UDC wait + udhcpd lease file)
+cat > /newroot/usr/local/sbin/t810-usb-rndis <<'RNDIS_EOF'
+#!/bin/sh
+set -u
 mkdir -p /sys/kernel/config
-mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config || exit 1
+
 G=/sys/kernel/config/usb_gadget/g1
 if [ ! -d "$G" ]; then
-    mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/rndis.usb0"
+    mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/rndis.usb0" || exit 1
     echo 0x1d6b > "$G/idVendor"
     echo 0x0104 > "$G/idProduct"
     echo 0x0100 > "$G/bcdDevice"
@@ -137,63 +272,146 @@ if [ ! -d "$G" ]; then
     echo "Samsung" > "$G/strings/0x409/manufacturer"
     echo "SM-T810 Debian" > "$G/strings/0x409/product"
     echo "RNDIS" > "$G/configs/c.1/strings/0x409/configuration"
+    echo "a6:bf:b3:3c:ae:98" > "$G/functions/rndis.usb0/dev_addr" 2>/dev/null || true
+    echo "a6:bf:b3:3c:ae:99" > "$G/functions/rndis.usb0/host_addr" 2>/dev/null || true
     echo 1 > "$G/os_desc/use" 2>/dev/null || true
     echo 0xcd > "$G/os_desc/b_vendor_code" 2>/dev/null || true
     echo "MSFT100" > "$G/os_desc/qw_sign" 2>/dev/null || true
     echo "RNDIS" > "$G/functions/rndis.usb0/os_desc/interface.rndis/compatible_id" 2>/dev/null || true
     echo "5162001" > "$G/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id" 2>/dev/null || true
-    ln -sf "$G/functions/rndis.usb0" "$G/configs/c.1/"
-    ln -sf "$G/configs/c.1" "$G/os_desc/" 2>/dev/null || true
-    UDC="$(ls /sys/class/udc 2>/dev/null | head -n 1)"
-    [ -n "$UDC" ] && echo "$UDC" > "$G/UDC"
+    [ ! -L "$G/configs/c.1/rndis.usb0" ] && ln -s "$G/functions/rndis.usb0" "$G/configs/c.1/"
+    [ ! -L "$G/os_desc/c.1" ] && ln -s "$G/configs/c.1" "$G/os_desc/" 2>/dev/null || true
 fi
+
+waited=0
+UDC=""
+while [ "$waited" -lt 15 ]; do
+    UDC="$(ls /sys/class/udc 2>/dev/null | head -n 1)"
+    [ -n "$UDC" ] && break
+    sleep 1
+    waited=$((waited + 1))
+done
+[ -n "$UDC" ] || { echo "t810-usb-rndis: no UDC found" >&2; exit 1; }
+
+if [ -z "$(cat "$G/UDC" 2>/dev/null)" ]; then
+    echo "$UDC" > "$G/UDC" || exit 1
+fi
+
 sleep 1
-if ip link show usb0 >/dev/null 2>&1; then
-    ip addr replace 172.16.42.1/24 dev usb0
-    ip link set usb0 up
-    cat > /run/t810-udhcpd.conf <<'CONF'
+IFACE="$(cat "$G/functions/rndis.usb0/ifname" 2>/dev/null || true)"
+[ -n "$IFACE" ] || IFACE="usb0"
+if ! ip link show "$IFACE" >/dev/null 2>&1; then
+    for cand in usb0 rndis0; do
+        if ip link show "$cand" >/dev/null 2>&1; then
+            IFACE="$cand"
+            break
+        fi
+    done
+fi
+
+if ! ip link show "$IFACE" >/dev/null 2>&1; then
+    echo "t810-usb-rndis: network interface not found" >&2
+    exit 1
+fi
+
+ip addr replace 172.16.42.1/24 dev "$IFACE"
+ip link set "$IFACE" up
+: > /run/t810-udhcpd.leases
+cat > /run/t810-udhcpd.conf <<CONF
 start 172.16.42.2
 end 172.16.42.10
-interface usb0
+interface $IFACE
+lease_file /run/t810-udhcpd.leases
 opt router 172.16.42.1
 opt subnet 255.255.255.0
 opt lease 3600
 CONF
-    exec udhcpd -f /run/t810-udhcpd.conf
-fi
+exec udhcpd -f /run/t810-udhcpd.conf
 RNDIS_EOF
-    chmod 755 /newroot/usr/local/sbin/t810-usb-rndis
-fi
+chmod 755 /newroot/usr/local/sbin/t810-usb-rndis
 
-# 4. Run KBOOT: up marker early (After=local-fs.target) so 2-boot ledger always marks boot healthy
-if [ -d /newroot/etc/systemd/system ]; then
-    cat > /newroot/etc/systemd/system/t810-kboot-mark.service <<'MARK_EOF'
+cat > /newroot/etc/systemd/system/t810-usb-rndis.service <<'RNDIS_SVC_EOF'
+[Unit]
+Description=SM-T810 USB RNDIS network gadget (172.16.42.1/24)
+After=sys-kernel-config.mount local-fs.target
+Wants=sys-kernel-config.mount
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/t810-usb-rndis
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+RNDIS_SVC_EOF
+
+# 9. Cycle-free KBOOT: up marker (raises printk to 4, waits for ssh + RNDIS, sets 75% brightness)
+cat > /newroot/usr/local/sbin/t810-kboot-mark <<'MARK_BIN_EOF'
+#!/bin/sh
+set -u
+if read -r level _ </proc/sys/kernel/printk 2>/dev/null; then
+    case "$level" in
+        '' | *[!0-9]*) ;;
+        *)
+            if [ "$level" -lt 4 ]; then
+                echo "4 4 1 7" >/proc/sys/kernel/printk 2>/dev/null || true
+            fi
+            ;;
+    esac
+fi
+printf '<3>KBOOT: up\n' > /dev/kmsg || exit 1
+for b in /sys/class/backlight/*; do
+    [ -r "$b/max_brightness" ] && [ -w "$b/brightness" ] || continue
+    M="$(cat "$b/max_brightness" 2>/dev/null || echo 0)"
+    [ "$M" -gt 1 ] 2>/dev/null && echo $((M * 3 / 4)) > "$b/brightness" 2>/dev/null || true
+done
+exit 0
+MARK_BIN_EOF
+chmod 755 /newroot/usr/local/sbin/t810-kboot-mark
+
+cat > /newroot/etc/systemd/system/t810-kboot-mark.service <<'MARK_EOF'
 [Unit]
 Description=Mark SM-T810 kboot-t810 boot as healthy in sec_log
-DefaultDependencies=no
-After=local-fs.target
-Before=sysinit.target
+Wants=ssh.service t810-usb-rndis.service
+After=ssh.service t810-usb-rndis.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'echo "<3>KBOOT: up" > /dev/kmsg; for b in /sys/class/backlight/*; do [ -r "$b/max_brightness" ] && M=$(cat "$b/max_brightness") && echo $((M*3/4)) > "$b/brightness"; done || true'
+ExecStart=/usr/local/sbin/t810-kboot-mark
 RemainAfterExit=yes
+Restart=on-failure
+RestartSec=2
 
 [Install]
 WantedBy=multi-user.target
 MARK_EOF
-fi
 
-# 5. Open waybar + foot terminal + wvkbd on-screen keyboard in labwc on startup
-if [ -d /newroot/home/tablet/.config/labwc ] && [ ! -f /newroot/home/tablet/.config/labwc/.t810_v2 ]; then
-    cat > /newroot/home/tablet/.config/labwc/autostart <<'AUTO_EOF'
+# 10. greetd auto-login into dbus-run-session labwc + initial autostart
+mkdir -p /newroot/etc/greetd
+cat > /newroot/etc/greetd/config.toml <<'GREETD_EOF'
+[terminal]
+vt = 1
+
+[default_session]
+command = "dbus-run-session labwc"
+user = "tablet"
+GREETD_EOF
+
+if [ -d /newroot/home/tablet ]; then
+    mkdir -p /newroot/home/tablet/.config/labwc
+    if [ ! -f /newroot/home/tablet/.config/labwc/.t810_v4 ]; then
+        cat > /newroot/home/tablet/.config/labwc/autostart <<'AUTO_EOF'
 waybar &
 wvkbd-mobintl -L 260 &
 foot &
 AUTO_EOF
-    touch /newroot/home/tablet/.config/labwc/.t810_v2
+        touch /newroot/home/tablet/.config/labwc/.t810_v4
+        chown -R 1000:1000 /newroot/home/tablet/.config
+    fi
 fi
 
+sync
 log "switching root to Debian ARM64"
 mkdir -p /newroot/dev /newroot/proc /newroot/sys /newroot/run
 mount --move /dev /newroot/dev

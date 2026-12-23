@@ -69,7 +69,7 @@ jobs:
           sudo cp "$BB" "$GITHUB_WORKSPACE/work/initramfs-root/bin/busybox"
           sudo chown "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/work/initramfs-root/bin/busybox"
           chmod 755 "$GITHUB_WORKSPACE/work/initramfs-root/bin/busybox"
-          for cmd in sh mount umount switch_root losetup sleep reboot mkdir mknod cat grep cut sed ip ifconfig udhcpd ls dmesg head echo true; do
+          for cmd in sh mount umount switch_root losetup sleep reboot mkdir mknod cat grep cut sed ip ifconfig udhcpd ls dmesg head tail echo true cp ln rm mv chmod chown touch sync tr basename dirname readlink uname tar gzip gunzip test '[' printf; do
             ln -sf /bin/busybox "$GITHUB_WORKSPACE/work/initramfs-root/bin/$cmd"
           done
           cp "$GITHUB_WORKSPACE/initramfs/init" "$GITHUB_WORKSPACE/work/initramfs-root/init"
@@ -92,6 +92,8 @@ jobs:
           ./scripts/config --enable CONFIG_USB_CONFIGFS_ECM
           ./scripts/config --disable CONFIG_RANDOMIZE_BASE
           ./scripts/config --enable CONFIG_DEBUG_INFO_NONE
+          ./scripts/config --set-str CONFIG_LOCALVERSION "-t810"
+          ./scripts/config --disable CONFIG_LOCALVERSION_AUTO
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
           make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image modules exynos/exynos5433-gts210wifi.dtb
           KREL="$(make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease)"
@@ -104,12 +106,13 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/work/modroot"
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- INSTALL_MOD_PATH="$GITHUB_WORKSPACE/work/modroot" modules_install
           tar -cJf "$OUT/modules.tar.xz" -C "$GITHUB_WORKSPACE/work/modroot" lib/modules
+          tar -czf "$OUT/modules.tar.gz" -C "$GITHUB_WORKSPACE/work/modroot" lib/modules
           python3 -I "$GITHUB_WORKSPACE/work/bnuuyloader-t810/t810/loader/scripts/build_slot.py" \
             --image "$OUT/Image" \
             --dtb "$OUT/exynos5433-gts210wifi-safe.dtb" \
             --gen 1 \
             --out "$OUT/slot-a-t810-debian.img"
-          (cd "$OUT" && sha256sum Image exynos5433-gts210wifi-safe.dtb slot-a-t810-debian.img modules.tar.xz > SHA256SUMS.txt)
+          (cd "$OUT" && sha256sum Image exynos5433-gts210wifi-safe.dtb slot-a-t810-debian.img modules.tar.xz modules.tar.gz > SHA256SUMS.txt)
           ls -lh "$OUT"
 
       - name: Upload kernel artifact
