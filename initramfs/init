@@ -272,6 +272,14 @@ POWER_SVC_EOF
     ln -sf ../sm-t810-power.service /newroot/etc/systemd/system/multi-user.target.wants/sm-t810-power.service
 fi
 
+# 5b. ALSA UCM2 profile for the WM1814 sound card (wm1814)
+if [ -d /ucm2/wm1814 ]; then
+    mkdir -p /newroot/usr/share/alsa/ucm2/conf.d/wm1814
+    cp -f /ucm2/wm1814/* /newroot/usr/share/alsa/ucm2/conf.d/wm1814/ 2>/dev/null || true
+    chmod 644 /newroot/usr/share/alsa/ucm2/conf.d/wm1814/* 2>/dev/null || true
+    log "installed WM1814 ALSA UCM2 profile"
+fi
+
 # 6. NetworkManager drop-ins (unmanage USB RNDIS, preserve Wi-Fi MAC, disable PMF, powersave)
 mkdir -p /newroot/etc/NetworkManager/conf.d
 cat > /newroot/etc/NetworkManager/conf.d/10-usb-rndis-unmanaged.conf <<'NM_USB_EOF'

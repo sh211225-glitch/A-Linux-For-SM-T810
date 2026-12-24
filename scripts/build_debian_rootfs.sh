@@ -27,7 +27,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,labwc,lxqt-session,lxqt-panel,lxqt-config,lxqt-runner,lxqt-policykit,lxqt-qtplugin,lxqt-sudo,lxqt-themes,lxqt-system-theme,pcmanfm-qt,qterminal,featherpad,pavucontrol-qt,qt6-wayland,waybar,foot,fuzzel,wvkbd,wlr-randr,wl-clipboard,stress-ng,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,brightnessctl"
+PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,labwc,lxqt-session,lxqt-panel,lxqt-config,lxqt-runner,lxqt-policykit,lxqt-qtplugin,lxqt-sudo,lxqt-themes,lxqt-system-theme,pcmanfm-qt,qterminal,featherpad,pavucontrol-qt,qt6-wayland,waybar,foot,fuzzel,wvkbd,wlr-randr,wl-clipboard,stress-ng,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,alsa-ucm-conf,brightnessctl"
 
 echo ">>> Running mmdebstrap for Debian 13 (Trixie) arm64"
 mmdebstrap --arch=arm64 --variant=minbase \
@@ -199,6 +199,11 @@ mkdir -p "$MNT/etc/udev/rules.d"
 cat > "$MNT/etc/udev/rules.d/91-t810-backlight-perms.rules" <<'EOF'
 ACTION=="add", SUBSYSTEM=="backlight", RUN+="/bin/sh -c 'chgrp video /sys/class/backlight/%k/brightness; chmod 0664 /sys/class/backlight/%k/brightness'"
 EOF
+
+# ALSA UCM2 profile for the WM1814 sound card (wm1814)
+mkdir -p "$MNT/usr/share/alsa/ucm2/conf.d/wm1814"
+cp -f "$SCRIPT_DIR/../initramfs/ucm2/wm1814/"* "$MNT/usr/share/alsa/ucm2/conf.d/wm1814/"
+chmod 644 "$MNT/usr/share/alsa/ucm2/conf.d/wm1814/"*
 
 # Power/thermal/brightness/audio/keyboard helper + daemon
 install -m 755 "$SCRIPT_DIR/sm-t810-power" "$MNT/usr/local/bin/sm-t810-power"
