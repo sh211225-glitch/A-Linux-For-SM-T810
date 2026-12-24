@@ -9,7 +9,7 @@ mkdir -p "$OUT_DIR"
 
 IMG="$OUT_DIR/debian-arm64.img"
 MNT="/mnt/t810-rootfs"
-IMG_SIZE_MB=4096
+IMG_SIZE_MB=24576
 
 echo ">>> Creating ${IMG_SIZE_MB} MiB ext4 image: $IMG"
 truncate -s "${IMG_SIZE_MB}M" "$IMG"
@@ -27,7 +27,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,labwc,lxqt-session,lxqt-panel,lxqt-config,lxqt-runner,lxqt-policykit,lxqt-qtplugin,lxqt-sudo,lxqt-themes,lxqt-system-theme,lxqt-menu-data,pcmanfm-qt,qterminal,featherpad,pavucontrol-qt,qt6-wayland,qt6-svg-plugins,adwaita-icon-theme-legacy,waybar,foot,fuzzel,wvkbd,wlr-randr,wl-clipboard,stress-ng,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,alsa-ucm-conf,brightnessctl,nm-tray,blueman,python3,python3-evdev"
+PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,gtkgreet,fonts-dejavu-core,labwc,lxqt-session,lxqt-panel,lxqt-config,lxqt-runner,lxqt-policykit,lxqt-qtplugin,lxqt-sudo,lxqt-themes,lxqt-system-theme,lxqt-menu-data,pcmanfm-qt,qterminal,featherpad,pavucontrol-qt,qt6-wayland,qt6-svg-plugins,adwaita-icon-theme-legacy,waybar,foot,fuzzel,wvkbd,wlr-randr,wl-clipboard,stress-ng,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,alsa-ucm-conf,brightnessctl,nm-tray,blueman,python3,python3-evdev"
 
 echo ">>> Running mmdebstrap for Debian 13 (Trixie) arm64"
 mmdebstrap --arch=arm64 --variant=minbase \
@@ -163,15 +163,16 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
 
-# SSH: allow password login for tablet user
+# SSH: allow password login; root SSH login stays disabled
 mkdir -p "$MNT/etc/ssh/sshd_config.d"
 cat > "$MNT/etc/ssh/sshd_config.d/t810.conf" <<'EOF'
 PasswordAuthentication yes
 PermitRootLogin no
 EOF
 
-# greetd auto-login into LXQt on labwc (Wayland)
-mkdir -p "$MNT/usr/local/bin" "$MNT/usr/local/lib" "$MNT/etc/greetd"
+# greetd greeter (labwc + gtkgreet + wvkbd) and LXQt session on labwc (Wayland)
+mkdir -p "$MNT/usr/local/bin" "$MNT/usr/local/lib" "$MNT/etc/greetd" \
+    "$MNT/etc/t810-greeter" "$MNT/home/HknALT/.config/labwc"
 if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
     aarch64-linux-gnu-gcc -shared -fPIC -O2 -o "$MNT/usr/local/lib/t810-dmabuf-shim.so" "$SCRIPT_DIR/t810-dmabuf-shim.c" -ldl
 else
@@ -187,6 +188,10 @@ export QT_QPA_PLATFORM=wayland
 export MOZ_ENABLE_WAYLAND=1
 export GDK_BACKEND=wayland
 export WLR_NO_HARDWARE_CURSORS=1
+export LANG=tr_TR.UTF-8
+export LC_ALL=tr_TR.UTF-8
+export XKB_DEFAULT_LAYOUT=tr
+export XKB_DEFAULT_MODEL=pc105
 exec dbus-run-session labwc
 EOF
 chmod 755 "$MNT/usr/local/bin/t810-lxqt-wayland"
@@ -207,16 +212,30 @@ cat > "$MNT/usr/local/bin/labwc" <<'EOF'
 exec env LD_PRELOAD=/usr/local/lib/t810-dmabuf-shim.so /usr/bin/labwc "$@"
 EOF
 chmod 755 "$MNT/usr/local/bin/labwc"
+install -m 755 "$SCRIPT_DIR/t810-greeter-session" "$MNT/usr/local/bin/t810-greeter-session"
+install -m 755 "$SCRIPT_DIR/t810-greeter-client" "$MNT/usr/local/bin/t810-greeter-client"
+install -m 644 "$SCRIPT_DIR/gtkgreet.css" "$MNT/etc/greetd/gtkgreet.css"
+install -m 644 "$SCRIPT_DIR/labwc-rc.xml" "$MNT/etc/t810-greeter/rc.xml"
 
-cat > "$MNT/etc/greetd/config.toml" <<'EOF'
+GREETER_USER=""
+for u in _greetd greeter; do
+    if grep -q "^$u:" "$MNT/etc/passwd"; then
+        GREETER_USER="$u"
+        break
+    fi
+done
+if [ -z "$GREETER_USER" ]; then
+    GREETER_USER=greeter
+fi
+cat > "$MNT/etc/greetd/config.toml" <<EOF
 [terminal]
 vt = 1
 
 [default_session]
-command = "/usr/local/bin/t810-lxqt-wayland"
-user = "tablet"
+command = "/usr/local/bin/t810-greeter-session"
+user = "$GREETER_USER"
 EOF
-: > "$MNT/etc/t810-lxqt-ready"
+chmod 755 "$MNT/etc/greetd" "$MNT/etc/t810-greeter"
 
 # Let tablet (video group) adjust backlight without root.
 mkdir -p "$MNT/etc/udev/rules.d"
@@ -229,10 +248,13 @@ mkdir -p "$MNT/usr/share/alsa/ucm2/conf.d/wm1814"
 cp -f "$SCRIPT_DIR/../initramfs/ucm2/wm1814/"* "$MNT/usr/share/alsa/ucm2/conf.d/wm1814/"
 chmod 644 "$MNT/usr/share/alsa/ucm2/conf.d/wm1814/"*
 
-# Auto-rotate with the LSM6DS3 accelerometer (wlr-randr) + touch mapping
+# Auto-rotate with the LSM6DS3 accelerometer (wlr-randr, in-session) + touch mapping
+mkdir -p "$MNT/etc/tmpfiles.d"
+cat > "$MNT/etc/tmpfiles.d/t810-autorotate.conf" <<'EOF'
+d /run/t810-autorotate 0777 root root -
+EOF
 install -m 755 "$SCRIPT_DIR/t810-autorotate" "$MNT/usr/local/bin/t810-autorotate"
-install -m 644 "$SCRIPT_DIR/t810-autorotate.service" "$MNT/etc/systemd/system/t810-autorotate.service"
-install -m 644 "$SCRIPT_DIR/labwc-rc.xml" "$MNT/home/tablet/.config/labwc/rc.xml"
+install -m 644 "$SCRIPT_DIR/labwc-rc.xml" "$MNT/home/HknALT/.config/labwc/rc.xml"
 install -m 755 "$SCRIPT_DIR/t810-touch-mouse" "$MNT/usr/local/bin/t810-touch-mouse"
 install -m 644 "$SCRIPT_DIR/t810-touch-mouse.service" "$MNT/etc/systemd/system/t810-touch-mouse.service"
 
@@ -261,31 +283,60 @@ EOF
 
 # Configure user, locale, depmod, and services inside chroot
 chroot "$MNT" /bin/bash -e <<CHROOT_EOF
-echo "en_US.UTF-8 UTF-8" > /etc/locale.gen
+cat > /etc/locale.gen <<'LOCALEGEN'
+tr_TR.UTF-8 UTF-8
+en_US.UTF-8 UTF-8
+LOCALEGEN
 locale-gen || true
-update-locale LANG=en_US.UTF-8 || true
+update-locale LANG=tr_TR.UTF-8 || true
+cat > /etc/default/locale <<'LOCALEDEF'
+LANG=tr_TR.UTF-8
+LC_ALL=tr_TR.UTF-8
+LOCALEDEF
+cat > /etc/default/keyboard <<'KEYBOARD'
+XKBLAYOUT="tr"
+XKBMODEL="pc105"
+XKBVARIANT=""
+XKBOPTIONS=""
+BACKSPACE="guess"
+KEYBOARD
+cat > /etc/vconsole.conf <<'VCONSOLE'
+KEYMAP=tr
+VCONSOLE
 
-useradd -m -s /bin/bash -G sudo,video,render,input,audio,netdev,plugdev tablet
-echo "tablet:tablet" | chpasswd
-echo "tablet ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/tablet
-chmod 440 /etc/sudoers.d/tablet
+# Normal user HknALT (password is set by the user later; locked for now)
+useradd -m -s /bin/bash -G sudo,video,render,input,audio,netdev,plugdev HknALT
+echo "HknALT ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/HknALT
+chmod 440 /etc/sudoers.d/HknALT
 
-mkdir -p /home/tablet/.config/labwc /home/tablet/.config/lxqt /home/tablet/.config/pcmanfm-qt/lxqt /home/tablet/Desktop /home/tablet/.local/share/applications
-cat > /home/tablet/.config/labwc/autostart <<'AUTOSTART'
+# Greeter account: needs DRM/input access
+if ! id "$GREETER_USER" >/dev/null 2>&1; then
+    useradd --system --no-create-home --home-dir /var/lib/greetd --shell /usr/sbin/nologin "$GREETER_USER"
+fi
+usermod -aG video,render,input,audio "$GREETER_USER" 2>/dev/null || true
+install -d -m 700 -o "$GREETER_USER" -g "$GREETER_USER" /var/lib/greetd 2>/dev/null || true
+# Allow root to log in at the greeter (no pam_securetty tty check)
+[ -f /etc/pam.d/greetd ] && sed -i 's/^\([[:space:]]*auth.*pam_securetty\.so\)/#\1/' /etc/pam.d/greetd || true
+[ -f /etc/pam.d/greetd-greeter ] && sed -i 's/^\([[:space:]]*auth.*pam_securetty\.so\)/#\1/' /etc/pam.d/greetd-greeter || true
+[ -f /etc/pam.d/login ] && sed -i 's/^\([[:space:]]*auth.*pam_securetty\.so\)/#\1/' /etc/pam.d/login || true
+
+mkdir -p /home/HknALT/.config/labwc /home/HknALT/.config/lxqt /home/HknALT/.config/pcmanfm-qt/lxqt /home/HknALT/Desktop /home/HknALT/.local/share/applications
+cat > /home/HknALT/.config/labwc/autostart <<'AUTOSTART'
 wlr-randr --output DSI-1 --scale 1.5
+/usr/local/bin/t810-autorotate &
 lxqt-policykit-agent &
 lxqt-panel &
 pcmanfm-qt --desktop --profile lxqt &
 AUTOSTART
 
 # LXQt panel: preferred_backend + XDG_CURRENT_DESKTOP=LXQt:labwc select wlroots WM backend
-cat > /home/tablet/.config/lxqt/lxqt.conf <<'LXQTCONF'
+cat > /home/HknALT/.config/lxqt/lxqt.conf <<'LXQTCONF'
 [General]
 __userfile__=true
 theme=frost
 icon_theme=Adwaita
 LXQTCONF
-cat > /home/tablet/.config/lxqt/panel.conf <<'PANELCONF'
+cat > /home/HknALT/.config/lxqt/panel.conf <<'PANELCONF'
 [General]
 __userfile__=true
 panels=panel1
@@ -353,14 +404,14 @@ type=showdesktop
 PANELCONF
 
 # PCManFM-qt desktop: wallpaper, clean desktop (no untrusted .desktop badges)
-cp /usr/share/pcmanfm-qt/lxqt/settings.conf /home/tablet/.config/pcmanfm-qt/lxqt/settings.conf
+cp /usr/share/pcmanfm-qt/lxqt/settings.conf /home/HknALT/.config/pcmanfm-qt/lxqt/settings.conf
 sed -i -e 's|^DesktopShortcuts=.*|DesktopShortcuts=|' \
        -e 's|^Wallpaper=.*|Wallpaper=/usr/share/lxqt/wallpapers/waves-logo.png|' \
        -e 's|^WallpaperMode=.*|WallpaperMode=zoom|' \
        -e 's|^IconThemeName=.*|IconThemeName=Adwaita|' \
        -e 's|^FallbackIconThemeName=.*|FallbackIconThemeName=hicolor|' \
        -e 's|^Terminal=.*|Terminal=qterminal|' \
-       /home/tablet/.config/pcmanfm-qt/lxqt/settings.conf
+       /home/HknALT/.config/pcmanfm-qt/lxqt/settings.conf
 
 # On-Screen Keyboard launcher in the LXQt menu (system-wide, no desktop icon)
 mkdir -p /usr/share/applications
@@ -375,15 +426,15 @@ Terminal=false
 Categories=Utility;Accessibility;
 KBD
 chmod 644 /usr/share/applications/t810-keyboard.desktop
-rm -f /home/tablet/Desktop/keyboard.desktop /home/tablet/.local/share/applications/t810-keyboard.desktop
-touch /home/tablet/.config/labwc/.t810_lxqt_v2
-chown -R tablet:tablet /home/tablet/.config /home/tablet/Desktop /home/tablet/.local
+rm -f /home/HknALT/Desktop/keyboard.desktop /home/HknALT/.local/share/applications/t810-keyboard.desktop
+touch /home/HknALT/.config/labwc/.t810_lxqt_v2
+chown -R HknALT:HknALT /home/HknALT/.config /home/HknALT/Desktop /home/HknALT/.local
 
 if [ -d "/lib/modules/${KERNEL_RELEASE}" ]; then
     depmod -a "${KERNEL_RELEASE}" || true
 fi
 
-systemctl enable ssh NetworkManager bluetooth earlyoom zramswap seatd greetd t810-kboot-mark t810-usb-rndis sm-t810-power t810-autorotate t810-touch-mouse
+systemctl enable ssh NetworkManager bluetooth earlyoom zramswap seatd greetd t810-kboot-mark t810-usb-rndis sm-t810-power t810-touch-mouse
 systemctl mask suspend.target sleep.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target getty@tty1.service
 CHROOT_EOF
 

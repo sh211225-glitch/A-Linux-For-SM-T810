@@ -1,0 +1,27 @@
+window {
+    background-image: url("file:///usr/share/lxqt/wallpapers/waves-logo.png");
+    background-size: cover;
+    background-position: center;
+    background-color: #20242b;
+    font-size: 18pt;
+}
+box#body {
+    background-color: rgba(20, 24, 30, 0.78);
+    border-radius: 16px;
+    padding: 36px;
+}
+entry {
+    min-height: 52px;
+    font-size: 20pt;
+}
+button {
+    min-height: 52px;
+    font-size: 18pt;
+    padding: 0 18px;
+}
+label {
+    font-size: 18pt;
+}
+#clock {
+    font-size: 40pt;
+}

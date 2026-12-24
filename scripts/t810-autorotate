@@ -1,13 +1,17 @@
 #!/bin/sh
 # t810-autorotate: rotate DSI-1 with the LSM6DS3 accelerometer.
-# Runs as root; calls wlr-randr as tablet inside its Wayland session.
+# Runs inside the active Wayland session (greeter or desktop) as session user.
+# The transform is also read by t810-touch-mouse to map touch coordinates.
 
 DEV=/sys/bus/iio/devices/iio:device3
 OUT=DSI-1
-RUNTIME=/run/user/1000
-DISPLAY_SOCK=$RUNTIME/wayland-0
+RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 STATE_DIR=/run/t810-autorotate
-STATE_FILE=$STATE_DIR/transform
+if mkdir -p "$STATE_DIR" 2>/dev/null && [ -w "$STATE_DIR" ]; then
+    STATE_FILE="$STATE_DIR/transform"
+else
+    STATE_FILE="/tmp/t810-autorotate-transform"
+fi
 TH=4000          # raw threshold (~0.24 g)
 WAIT=0.35
 
@@ -19,8 +23,7 @@ ROT_X_NEG=90       # rotated one way
 ROT_X_POS=270      # rotated the other way
 
 randr() {
-    if runuser -u tablet -- env XDG_RUNTIME_DIR=$RUNTIME WAYLAND_DISPLAY=wayland-0 \
-        wlr-randr --output $OUT --transform "$1" >/dev/null 2>&1; then
+    if wlr-randr --output "$OUT" --transform "$1" >/dev/null 2>&1; then
         echo "$1" > "$STATE_FILE" 2>/dev/null || true
     fi
 }
@@ -32,8 +35,9 @@ read_axis() {
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 echo normal > "$STATE_FILE" 2>/dev/null || true
 
-# Wait for the compositor
-while [ ! -S "$DISPLAY_SOCK" ]; do
+# Wait for the compositor socket of this session
+WD="${WAYLAND_DISPLAY:-wayland-0}"
+while [ ! -S "$RUNTIME/$WD" ]; do
     sleep 1
 done
 sleep 2

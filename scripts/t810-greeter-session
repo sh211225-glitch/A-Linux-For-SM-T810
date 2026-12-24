@@ -1,0 +1,14 @@
+#!/bin/sh
+# t810-greeter-session: greetd greeter session (labwc + gtkgreet + wvkbd).
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=t810-greeter
+export QT_QPA_PLATFORM=wayland
+export GDK_BACKEND=wayland
+export WLR_NO_HARDWARE_CURSORS=1
+export LANG=tr_TR.UTF-8
+export LC_ALL=tr_TR.UTF-8
+export XKB_DEFAULT_LAYOUT=tr
+export XKB_DEFAULT_MODEL=pc105
+export GTK_THEME=Adwaita:dark
+exec dbus-run-session -- env LD_PRELOAD=/usr/local/lib/t810-dmabuf-shim.so \
+    /usr/bin/labwc -C /etc/t810-greeter -S /usr/local/bin/t810-greeter-client

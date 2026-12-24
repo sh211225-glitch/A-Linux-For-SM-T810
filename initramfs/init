@@ -181,24 +181,65 @@ if [ -d "$VF_SRC/brcm" ]; then
     log "synced SM-T810 Wi-Fi/BT/MFC firmware"
 fi
 
-# 4. Stage SSH public key for tablet & root + NOPASSWD sudo + /etc/hosts
-if [ -s "$LINUX_DIR/authorized_keys" ]; then
-    if [ -d /newroot/home/tablet ]; then
-        mkdir -p /newroot/home/tablet/.ssh
-        cp -f "$LINUX_DIR/authorized_keys" /newroot/home/tablet/.ssh/authorized_keys
-        chmod 700 /newroot/home/tablet/.ssh
-        chmod 600 /newroot/home/tablet/.ssh/authorized_keys
-        chown -R 1000:1000 /newroot/home/tablet/.ssh
+# 4. Normal user HknALT (create if missing in an older rootfs), SSH keys, sudo, /etc/hosts
+if ! grep -q '^HknALT:' /newroot/etc/passwd; then
+    mkdir -p /newroot/dev
+    mount --bind /dev /newroot/dev 2>/dev/null || true
+    if /bin/busybox chroot /newroot /bin/sh -c '
+        useradd -m -s /bin/bash -G sudo,video,render,input,audio,netdev,plugdev HknALT >/dev/null 2>&1 || exit 1
+        if [ -d /home/tablet ]; then
+            cp -a /home/tablet/.config /home/HknALT/ 2>/dev/null || true
+            cp -a /home/tablet/.local /home/HknALT/ 2>/dev/null || true
+            cp -a /home/tablet/Desktop /home/HknALT/ 2>/dev/null || true
+            chown -R HknALT:HknALT /home/HknALT 2>/dev/null || true
+        fi
+    '; then
+        log "created user HknALT"
+    else
+        log "WARNING: useradd HknALT failed"
     fi
+    umount /newroot/dev 2>/dev/null || true
+fi
+
+NORMAL_USER=""
+for u in HknALT tablet; do
+    if grep -q "^$u:" /newroot/etc/passwd; then
+        NORMAL_USER="$u"
+        break
+    fi
+done
+NORMAL_HOME="/newroot/home/$NORMAL_USER"
+NORMAL_UID="$(grep "^$NORMAL_USER:" /newroot/etc/passwd | cut -d: -f3)"
+NORMAL_GID="$(grep "^$NORMAL_USER:" /newroot/etc/passwd | cut -d: -f4)"
+log "normal user: $NORMAL_USER (uid $NORMAL_UID)"
+
+if [ -s "$LINUX_DIR/authorized_keys" ]; then
+    for u in HknALT tablet; do
+        h="/newroot/home/$u"
+        [ -d "$h" ] || continue
+        uid="$(grep "^$u:" /newroot/etc/passwd | cut -d: -f3)"
+        gid="$(grep "^$u:" /newroot/etc/passwd | cut -d: -f4)"
+        [ -n "$uid" ] || continue
+        mkdir -p "$h/.ssh"
+        cp -f "$LINUX_DIR/authorized_keys" "$h/.ssh/authorized_keys"
+        chmod 700 "$h/.ssh"
+        chmod 600 "$h/.ssh/authorized_keys"
+        chown -R "$uid:$gid" "$h/.ssh"
+    done
     mkdir -p /newroot/root/.ssh
     cp -f "$LINUX_DIR/authorized_keys" /newroot/root/.ssh/authorized_keys
     chmod 700 /newroot/root/.ssh
     chmod 600 /newroot/root/.ssh/authorized_keys
     chown -R 0:0 /newroot/root/.ssh
-    log "installed SSH authorized_keys for tablet and root"
+    log "installed SSH authorized_keys"
 fi
 
 mkdir -p /newroot/etc/sudoers.d
+cat > /newroot/etc/sudoers.d/HknALT <<'SUDO_EOF'
+HknALT ALL=(ALL) NOPASSWD:ALL
+SUDO_EOF
+chmod 440 /newroot/etc/sudoers.d/HknALT
+chown 0:0 /newroot/etc/sudoers.d/HknALT
 cat > /newroot/etc/sudoers.d/tablet <<'SUDO_EOF'
 tablet ALL=(ALL) NOPASSWD:ALL
 SUDO_EOF
@@ -238,7 +279,21 @@ if [ -d /newroot/etc/systemd/system ]; then
     if [ -L /newroot/etc/systemd/system/greetd.service ] && [ "$(readlink /newroot/etc/systemd/system/greetd.service)" = "/dev/null" ]; then
         rm -f /newroot/etc/systemd/system/greetd.service
     fi
+    # Auto-rotate now runs inside the Wayland session, not as a boot service.
+    rm -f /newroot/etc/systemd/system/multi-user.target.wants/t810-autorotate.service
 fi
+mkdir -p /newroot/etc/tmpfiles.d
+cat > /newroot/etc/tmpfiles.d/t810-autorotate.conf <<'AUTOROT_TMP_EOF'
+d /run/t810-autorotate 0777 root root -
+AUTOROT_TMP_EOF
+for f in t810-autorotate t810-touch-mouse; do
+    if [ -f "/$f" ]; then
+        mkdir -p /newroot/usr/local/bin
+        cp -f "/$f" "/newroot/usr/local/bin/$f"
+        chmod 755 "/newroot/usr/local/bin/$f"
+        chown 0:0 "/newroot/usr/local/bin/$f"
+    fi
+done
 
 # Allow user tablet to adjust backlight without root (video group).
 mkdir -p /newroot/etc/udev/rules.d
@@ -526,7 +581,7 @@ RestartSec=2
 WantedBy=multi-user.target
 MARK_EOF
 
-# 10. greetd auto-login into LXQt on labwc (Wayland) + autostart
+# 10. greetd: graphical greeter when available, otherwise legacy auto-login
 mkdir -p /newroot/usr/local/bin /newroot/etc/greetd /newroot/usr/share/applications
 cat > /newroot/usr/local/bin/t810-lxqt-wayland <<'LXQT_WRAPPER_EOF'
 #!/bin/sh
@@ -538,6 +593,10 @@ export QT_QPA_PLATFORM=wayland
 export MOZ_ENABLE_WAYLAND=1
 export GDK_BACKEND=wayland
 export WLR_NO_HARDWARE_CURSORS=1
+export LANG=tr_TR.UTF-8
+export LC_ALL=tr_TR.UTF-8
+export XKB_DEFAULT_LAYOUT=tr
+export XKB_DEFAULT_MODEL=pc105
 exec dbus-run-session labwc
 LXQT_WRAPPER_EOF
 chmod 755 /newroot/usr/local/bin/t810-lxqt-wayland
@@ -562,15 +621,34 @@ LABWC_WRAPPER_EOF
 chmod 755 /newroot/usr/local/bin/labwc
 chown 0:0 /newroot/usr/local/bin/labwc
 
-cat > /newroot/etc/greetd/config.toml <<'GREETD_EOF'
+GUSER=""
+for u in _greetd greeter; do
+    if grep -q "^$u:" /newroot/etc/passwd; then
+        GUSER="$u"
+        break
+    fi
+done
+if [ -x /newroot/usr/bin/gtkgreet ] && [ -x /newroot/usr/local/bin/t810-greeter-session ] && [ -n "$GUSER" ]; then
+    cat > /newroot/etc/greetd/config.toml <<GREETER_CONF_EOF
+[terminal]
+vt = 1
+
+[default_session]
+command = "/usr/local/bin/t810-greeter-session"
+user = "$GUSER"
+GREETER_CONF_EOF
+    log "greetd configured for graphical greeter ($GUSER)"
+else
+    cat > /newroot/etc/greetd/config.toml <<LEGACY_CONF_EOF
 [terminal]
 vt = 1
 
 [default_session]
 command = "/usr/local/bin/t810-lxqt-wayland"
-user = "tablet"
-GREETD_EOF
-: > /newroot/etc/t810-lxqt-ready
+user = "$NORMAL_USER"
+LEGACY_CONF_EOF
+    log "greetd configured for auto-login ($NORMAL_USER)"
+fi
 
 # System-wide On-Screen Keyboard launcher for the LXQt applications menu
 cat > /newroot/usr/share/applications/t810-keyboard.desktop <<'KBD_EOF'
@@ -585,33 +663,34 @@ Categories=Utility;Accessibility;
 KBD_EOF
 chmod 644 /newroot/usr/share/applications/t810-keyboard.desktop
 
-if [ -d /newroot/home/tablet ]; then
-    mkdir -p /newroot/home/tablet/.config/labwc \
-             /newroot/home/tablet/.config/lxqt \
-             /newroot/home/tablet/.config/pcmanfm-qt/lxqt \
-             /newroot/home/tablet/Desktop /newroot/home/tablet/.local/share/applications
-    cat > /newroot/home/tablet/.config/labwc/autostart <<'AUTO_EOF'
+if [ -d "$NORMAL_HOME" ]; then
+    mkdir -p "$NORMAL_HOME/.config/labwc" \
+             "$NORMAL_HOME/.config/lxqt" \
+             "$NORMAL_HOME/.config/pcmanfm-qt/lxqt" \
+             "$NORMAL_HOME/Desktop" "$NORMAL_HOME/.local/share/applications"
+    cat > "$NORMAL_HOME/.config/labwc/autostart" <<'AUTO_EOF'
 wlr-randr --output DSI-1 --scale 1.5
+/usr/local/bin/t810-autorotate &
 lxqt-policykit-agent &
 lxqt-panel &
 pcmanfm-qt --desktop --profile lxqt &
 AUTO_EOF
     # Clean stale untrusted desktop launchers from earlier images
-    rm -f /newroot/home/tablet/Desktop/keyboard.desktop \
-          /newroot/home/tablet/Desktop/computer.desktop \
-          /newroot/home/tablet/Desktop/network.desktop \
-          /newroot/home/tablet/Desktop/user-home.desktop \
-          /newroot/home/tablet/Desktop/trash-can.desktop \
-          /newroot/home/tablet/.local/share/applications/t810-keyboard.desktop
+    rm -f $NORMAL_HOME/Desktop/keyboard.desktop \
+          $NORMAL_HOME/Desktop/computer.desktop \
+          $NORMAL_HOME/Desktop/network.desktop \
+          $NORMAL_HOME/Desktop/user-home.desktop \
+          $NORMAL_HOME/Desktop/trash-can.desktop \
+          $NORMAL_HOME/.local/share/applications/t810-keyboard.desktop
 
-    if [ ! -e /newroot/home/tablet/.config/labwc/.t810_lxqt_v2 ]; then
-        cat > /newroot/home/tablet/.config/lxqt/lxqt.conf <<'LXQTCONF_EOF'
+    if [ ! -e $NORMAL_HOME/.config/labwc/.t810_lxqt_v2 ]; then
+        cat > $NORMAL_HOME/.config/lxqt/lxqt.conf <<'LXQTCONF_EOF'
 [General]
 __userfile__=true
 theme=frost
 icon_theme=Adwaita
 LXQTCONF_EOF
-        cat > /newroot/home/tablet/.config/lxqt/panel.conf <<'PANELCONF_EOF'
+        cat > $NORMAL_HOME/.config/lxqt/panel.conf <<'PANELCONF_EOF'
 [General]
 __userfile__=true
 panels=panel1
@@ -679,18 +758,18 @@ type=showdesktop
 PANELCONF_EOF
         if [ -f /newroot/usr/share/pcmanfm-qt/lxqt/settings.conf ]; then
             cp /newroot/usr/share/pcmanfm-qt/lxqt/settings.conf \
-               /newroot/home/tablet/.config/pcmanfm-qt/lxqt/settings.conf
+               $NORMAL_HOME/.config/pcmanfm-qt/lxqt/settings.conf
             sed -i -e 's|^DesktopShortcuts=.*|DesktopShortcuts=|' \
                    -e 's|^Wallpaper=.*|Wallpaper=/usr/share/lxqt/wallpapers/waves-logo.png|' \
                    -e 's|^WallpaperMode=.*|WallpaperMode=zoom|' \
                    -e 's|^IconThemeName=.*|IconThemeName=Adwaita|' \
                    -e 's|^FallbackIconThemeName=.*|FallbackIconThemeName=hicolor|' \
                    -e 's|^Terminal=.*|Terminal=qterminal|' \
-                   /newroot/home/tablet/.config/pcmanfm-qt/lxqt/settings.conf
+                   $NORMAL_HOME/.config/pcmanfm-qt/lxqt/settings.conf
         fi
-        touch /newroot/home/tablet/.config/labwc/.t810_lxqt_v2
+        touch $NORMAL_HOME/.config/labwc/.t810_lxqt_v2
     fi
-    chown -R 1000:1000 /newroot/home/tablet/.config /newroot/home/tablet/Desktop /newroot/home/tablet/.local
+    chown -R "$NORMAL_UID:$NORMAL_GID" "$NORMAL_HOME/.config" "$NORMAL_HOME/Desktop" "$NORMAL_HOME/.local"
 fi
 
 sync

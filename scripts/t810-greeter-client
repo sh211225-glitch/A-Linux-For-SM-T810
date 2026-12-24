@@ -1,0 +1,11 @@
+#!/bin/sh
+# t810-greeter-client: runs inside the greeter labwc session.
+# Sets panel scale, starts auto-rotate and on-screen keyboard, then gtkgreet.
+wlr-randr --output DSI-1 --scale 1.5 >/dev/null 2>&1 || true
+/usr/local/bin/t810-autorotate >/dev/null 2>&1 &
+AUTOROT_PID=$!
+wvkbd-mobintl -L 300 >/dev/null 2>&1 &
+KBD_PID=$!
+gtkgreet -l -u HknALT -c /usr/local/bin/t810-lxqt-wayland -s /etc/greetd/gtkgreet.css
+kill "$AUTOROT_PID" "$KBD_PID" 2>/dev/null || true
+exit 0

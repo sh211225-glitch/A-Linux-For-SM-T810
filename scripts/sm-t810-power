@@ -15,7 +15,13 @@ STATE_DIR="/run/sm-t810-power"
 MODE_FILE="$STATE_DIR/mode"
 THERMAL_FILE="$STATE_DIR/thermal"
 LOCK_FILE="/run/sm-t810-power.lock"
-TABLET_USER="${SM_T810_USER:-tablet}"
+if [ -n "${SM_T810_USER:-}" ]; then
+    TABLET_USER="$SM_T810_USER"
+elif id -u HknALT >/dev/null 2>&1; then
+    TABLET_USER=HknALT
+else
+    TABLET_USER=tablet
+fi
 INTERVAL="${SM_T810_POWER_INTERVAL:-3}"
 
 log() {
