@@ -280,6 +280,10 @@ unmanaged-devices=interface-name:usb0;interface-name:rndis0;interface-name:ecm0
 NM_USB_EOF
 
 cat > /newroot/etc/NetworkManager/conf.d/20-t810-wifi-mac.conf <<'NM_MAC_EOF'
+[device-t810-wifi]
+match-device=driver:brcmfmac
+wifi.scan-rand-mac-address=no
+
 [connection-t810-wifi]
 match-device=driver:brcmfmac
 wifi.cloned-mac-address=preserve
@@ -294,7 +298,7 @@ NM_PMF_EOF
 cat > /newroot/etc/NetworkManager/conf.d/22-t810-wifi-powersave.conf <<'NM_PS_EOF'
 [connection-t810-wifi-powersave]
 match-device=driver:brcmfmac
-wifi.powersave=3
+wifi.powersave=2
 NM_PS_EOF
 
 # 7. Udev rules: stable Wi-Fi MAC from eMMC CID + 75% backlight on probe
