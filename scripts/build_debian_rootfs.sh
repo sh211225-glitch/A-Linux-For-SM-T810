@@ -171,7 +171,12 @@ PermitRootLogin no
 EOF
 
 # greetd auto-login into LXQt on labwc (Wayland)
-mkdir -p "$MNT/usr/local/bin" "$MNT/etc/greetd"
+mkdir -p "$MNT/usr/local/bin" "$MNT/usr/local/lib" "$MNT/etc/greetd"
+if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
+    aarch64-linux-gnu-gcc -shared -fPIC -O2 -o "$MNT/usr/local/lib/t810-dmabuf-shim.so" "$SCRIPT_DIR/t810-dmabuf-shim.c" -ldl
+else
+    echo "WARNING: aarch64-linux-gnu-gcc not found; t810-dmabuf-shim.so not built" >&2
+fi
 cat > "$MNT/usr/local/bin/t810-lxqt-wayland" <<'EOF'
 #!/bin/sh
 export XDG_SESSION_TYPE=wayland
@@ -185,6 +190,23 @@ export WLR_NO_HARDWARE_CURSORS=1
 exec dbus-run-session labwc
 EOF
 chmod 755 "$MNT/usr/local/bin/t810-lxqt-wayland"
+cat > "$MNT/usr/local/bin/labwc" <<'EOF'
+#!/bin/sh
+(
+    WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+    export WAYLAND_DISPLAY
+    i=0
+    while [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && [ "$i" -lt 50 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    sleep 2
+    nm-tray &
+    blueman-applet &
+) &
+exec env LD_PRELOAD=/usr/local/lib/t810-dmabuf-shim.so /usr/bin/labwc "$@"
+EOF
+chmod 755 "$MNT/usr/local/bin/labwc"
 
 cat > "$MNT/etc/greetd/config.toml" <<'EOF'
 [terminal]
@@ -253,8 +275,6 @@ cat > /home/tablet/.config/labwc/autostart <<'AUTOSTART'
 wlr-randr --output DSI-1 --scale 1.5
 lxqt-policykit-agent &
 lxqt-panel &
-sh -c 'sleep 2; exec nm-tray' &
-sh -c 'sleep 2; exec blueman-applet' &
 pcmanfm-qt --desktop --profile lxqt &
 AUTOSTART
 

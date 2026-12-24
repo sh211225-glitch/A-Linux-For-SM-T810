@@ -189,7 +189,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            mmdebstrap qemu-user-binfmt arch-test debian-archive-keyring e2fsprogs zstd xz-utils
+            mmdebstrap qemu-user-binfmt arch-test debian-archive-keyring e2fsprogs zstd xz-utils \
+            gcc-aarch64-linux-gnu
 
       - name: Build Debian 13 ARM64 Wayland/Panfrost rootfs
         run: |

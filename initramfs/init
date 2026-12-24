@@ -543,6 +543,25 @@ LXQT_WRAPPER_EOF
 chmod 755 /newroot/usr/local/bin/t810-lxqt-wayland
 chown 0:0 /newroot/usr/local/bin/t810-lxqt-wayland
 
+cat > /newroot/usr/local/bin/labwc <<'LABWC_WRAPPER_EOF'
+#!/bin/sh
+(
+    WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+    export WAYLAND_DISPLAY
+    i=0
+    while [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && [ "$i" -lt 50 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    sleep 2
+    nm-tray &
+    blueman-applet &
+) &
+exec env LD_PRELOAD=/usr/local/lib/t810-dmabuf-shim.so /usr/bin/labwc "$@"
+LABWC_WRAPPER_EOF
+chmod 755 /newroot/usr/local/bin/labwc
+chown 0:0 /newroot/usr/local/bin/labwc
+
 cat > /newroot/etc/greetd/config.toml <<'GREETD_EOF'
 [terminal]
 vt = 1
@@ -575,8 +594,6 @@ if [ -d /newroot/home/tablet ]; then
 wlr-randr --output DSI-1 --scale 1.5
 lxqt-policykit-agent &
 lxqt-panel &
-sh -c 'sleep 2; exec nm-tray' &
-sh -c 'sleep 2; exec blueman-applet' &
 pcmanfm-qt --desktop --profile lxqt &
 AUTO_EOF
     # Clean stale untrusted desktop launchers from earlier images
