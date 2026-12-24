@@ -169,10 +169,12 @@ if [ -d "$VF_SRC/brcm" ]; then
     for f in BCM4358A3.hcd BCM.samsung,gts210wifi.hcd; do
         [ -s "$VF_SRC/brcm/$f" ] && [ ! -s "/newroot/lib/firmware/brcm/$f" ] && cp -f "$VF_SRC/brcm/$f" "/newroot/lib/firmware/brcm/$f" 2>/dev/null || true
     done
+    # Keep the vendor NVRAM intact: brcmfmac4358 firmware halts during early
+    # init (cur_etheraddr query timeout -> "Firmware has halted or crashed")
+    # when the board NVRAM has no macaddr= line. The udev rule t810-wifi-addr
+    # replaces the interface MAC with a stable generated address after probe.
     for f in brcmfmac4358-pcie.txt brcmfmac4358-pcie.samsung,gts210wifi.txt; do
-        if [ -s "$VF_SRC/brcm/$f" ]; then
-            sed 's/^macaddr=.*/# macaddr stripped/' "$VF_SRC/brcm/$f" > "/newroot/lib/firmware/brcm/$f" 2>/dev/null || true
-        fi
+        [ -s "$VF_SRC/brcm/$f" ] && cp -f "$VF_SRC/brcm/$f" "/newroot/lib/firmware/brcm/$f" 2>/dev/null || true
     done
     chmod 644 /newroot/lib/firmware/brcm/* 2>/dev/null || true
     [ -f "$VF_SRC/s5p-mfc-v8.fw" ] && [ ! -s /newroot/lib/firmware/s5p-mfc-v8.fw ] && cp -f "$VF_SRC/s5p-mfc-v8.fw" /newroot/lib/firmware/ 2>/dev/null || true
