@@ -1,0 +1,1360 @@
+From 58210658cc726fe45805274d51ead0b9f9fefbe1 Mon Sep 17 00:00:00 2001
+From: SM-T810 <t810@local>
+Date: Thu, 24 Dec 2026 20:38:15 +0300
+Subject: [PATCH] drm/panel: ana38401-tabs2: program MTP gamma, AID and ELVSS
+
+The panel driver only wrote the AOR/AID brightness register and left the
+panel with its power-on default gamma, ELVSS base and update sequence.
+The physical AMOLED therefore looked washed out even though the
+framebuffer and screenshots were correct.
+
+Port the LineageOS 18.1 ana38401_mipi_lcd.c calibration flow:
+
+- read the display ID, per-unit MTP gamma data from register 0xD8 offset
+  0x5A, and the ELVSS base values from 0xD2/0xD8 (using the vendor read
+  packet format with the register and length in the two header bytes);
+- compute the brightness-dependent gamma tables for all 65 normal
+  brightness steps with Samsung's dynamic AID algorithm and the vendor
+  gamma curve, gradation and colour offset tables (new ana38401-tables.h);
+- program gamma (0x83), AID (0x90), ELVSS (0xB0 0x67 / 0xB2), ELVSS base
+  (0xB0 0x70 / 0xB2), ACL, CAPS, and the gamma update (0xB0 0x35 / 0xB2
+  0x01) sequence on every backlight change;
+- fall back to the S-Boot default gamma table and skip the ELVSS base
+  write if calibration reads fail, so the panel still comes up safely.
+
+The vendor init order is preserved (INTR setting, ID read, TSP setting,
+tear scanline, gamma offset index, brightness setup, then display on
+after the 220 ms TCON_RDY delay).
+---
+ drivers/gpu/drm/panel/ana38401-tables.h       | 475 ++++++++++++
+ .../drm/panel/panel-samsung-ana38401-tabs2.c  | 723 ++++++++++++++++--
+ 2 files changed, 1117 insertions(+), 81 deletions(-)
+ create mode 100644 drivers/gpu/drm/panel/ana38401-tables.h
+
+diff --git a/drivers/gpu/drm/panel/ana38401-tables.h b/drivers/gpu/drm/panel/ana38401-tables.h
+new file mode 100644
+index 0000000..4249046
+--- /dev/null
++++ b/drivers/gpu/drm/panel/ana38401-tables.h
+@@ -0,0 +1,475 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Samsung ANA38401 (Galaxy Tab S2 9.7, SM-T810) panel calibration tables.
++ *
++ * Derived from the LineageOS 18.1 Samsung gts2 vendor panel driver
++ * (ana38401_param.h, dynamic_aid_ana38401.h,
++ * dynamic_aid_gamma_curve.h) and trimmed to the 0..255 backlight range
++ * of the mainline panel driver (HBM/500 nit step is not used).
++ */
++
++#ifndef __ANA38401_TABLES_H
++#define __ANA38401_TABLES_H
++
++#define ANA38401_CI_MAX		3
++#define ANA38401_IV_MAX		10
++#define ANA38401_IBRIGHTNESS_MAX	65
++#define ANA38401_ELVSS_STATUS_MAX	40
++#define ANA38401_TEMP_MAX	3
++#define ANA38401_ACL_STATUS_MAX	2
++
++static const unsigned char ana38401_brightness_table[256] = {
++	0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
++	0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x10, 0x11, 0x12, 0x13, 0x15,
++	0x15, 0x16, 0x17, 0x18, 0x19, 0x1b, 0x1c, 0x1d, 0x1e, 0x1e, 0x1f, 0x1f,
++	0x20, 0x20, 0x21, 0x21, 0x22, 0x22, 0x23, 0x23, 0x23, 0x24, 0x24, 0x24,
++	0x25, 0x25, 0x25, 0x26, 0x26, 0x26, 0x27, 0x27, 0x27, 0x27, 0x28, 0x28,
++	0x28, 0x29, 0x29, 0x29, 0x29, 0x2a, 0x2a, 0x2a, 0x2a, 0x2b, 0x2b, 0x2b,
++	0x2b, 0x2c, 0x2c, 0x2c, 0x2c, 0x2c, 0x2d, 0x2d, 0x2d, 0x2d, 0x2e, 0x2e,
++	0x2e, 0x2e, 0x2e, 0x2e, 0x2f, 0x2f, 0x2f, 0x2f, 0x2f, 0x30, 0x30, 0x30,
++	0x30, 0x30, 0x30, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x32, 0x32,
++	0x32, 0x32, 0x32, 0x32, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33,
++	0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0x34, 0x35, 0x35, 0x35, 0x35, 0x35,
++	0x35, 0x35, 0x35, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36,
++	0x37, 0x37, 0x37, 0x37, 0x37, 0x37, 0x37, 0x37, 0x38, 0x38, 0x38, 0x38,
++	0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x39, 0x39, 0x39, 0x39, 0x39, 0x39,
++	0x39, 0x39, 0x39, 0x39, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a, 0x3a,
++	0x3a, 0x3a, 0x3a, 0x3b, 0x3b, 0x3b, 0x3b, 0x3b, 0x3b, 0x3b, 0x3b, 0x3b,
++	0x3b, 0x3b, 0x3b, 0x3c, 0x3c, 0x3c, 0x3c, 0x3c, 0x3c, 0x3c, 0x3c, 0x3c,
++	0x3c, 0x3c, 0x3c, 0x3d, 0x3d, 0x3d, 0x3d, 0x3d, 0x3d, 0x3d, 0x3d, 0x3d,
++	0x3d, 0x3d, 0x3d, 0x3d, 0x3e, 0x3e, 0x3e, 0x3e, 0x3e, 0x3e, 0x3e, 0x3e,
++	0x3e, 0x3e, 0x3e, 0x3e, 0x3f, 0x3f, 0x3f, 0x3f, 0x3f, 0x3f, 0x3f, 0x3f,
++	0x3f, 0x3f, 0x3f, 0x3f, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
++	0x40, 0x40, 0x40, 0x40,
++};
++
++static const int ana38401_index_voltage_table[10] = {
++	0, 3, 11, 23, 35, 51, 87, 151, 203, 255,
++};
++
++static const int ana38401_index_brightness_table[65] = {
++	2, 3, 4, 5, 6, 7, 8, 9,
++	10, 11, 12, 13, 14, 15, 16, 17,
++	19, 20, 21, 22, 24, 25, 27, 29,
++	30, 32, 34, 37, 39, 41, 44, 47,
++	50, 53, 56, 60, 64, 68, 72, 77,
++	82, 87, 93, 98, 105, 111, 119, 126,
++	134, 143, 152, 162, 172, 183, 195, 207,
++	220, 234, 249, 265, 282, 300, 316, 333,
++	360,
++};
++
++static const int ana38401_gamma_default[30] = {
++	0, 0, 0, 128, 128, 128,
++	128, 128, 128, 128, 128, 128,
++	128, 128, 128, 128, 128, 128,
++	128, 128, 128, 128, 128, 128,
++	128, 128, 128, 256, 256, 256,
++};
++
++static const int ana38401_gamma_formula_numerator[10] = {
++	0, 64, 64, 64, 64, 64, 64, 64, 64, 129,
++};
++
++static const int ana38401_gamma_formula_denominator[10] = {
++	600, 320, 320, 320, 320, 320, 320, 320, 320, 640,
++};
++
++static const int ana38401_vt_voltage_value[16] = {
++	0, 12, 24, 36, 48, 60, 72, 84, 96, 108, 138, 148, 158, 168, 178, 186,
++};
++
++static const int ana38401_brightness_base_table[65] = {
++	112, 112, 112, 112, 112, 112, 112, 112,
++	112, 112, 112, 112, 112, 112, 112, 112,
++	112, 112, 112, 112, 112, 112, 112, 112,
++	112, 112, 112, 112, 112, 112, 112, 112,
++	112, 112, 112, 112, 112, 112, 112, 120,
++	127, 135, 143, 152, 162, 170, 181, 192,
++	203, 216, 227, 240, 254, 254, 254, 254,
++	254, 254, 254, 272, 288, 307, 321, 336,
++	360,
++};
++
++static const unsigned char ana38401_inter_aor_cmd[256][2] = {
++	0x01, 0x7f, 0x01, 0x7f, 0x01, 0x7f, 0x01, 0x7d, 0x01, 0x7a, 0x01, 0x78, 0x01, 0x75, 0x01, 0x72,
++	0x01, 0x6f, 0x01, 0x6c, 0x01, 0x69, 0x01, 0x67, 0x01, 0x64, 0x01, 0x61, 0x01, 0x5e, 0x01, 0x5a,
++	0x01, 0x58, 0x01, 0x56, 0x01, 0x53, 0x01, 0x50, 0x01, 0x4d, 0x01, 0x48, 0x01, 0x45, 0x01, 0x40,
++	0x01, 0x3c, 0x01, 0x36, 0x01, 0x30, 0x01, 0x2c, 0x01, 0x26, 0x01, 0x16, 0x01, 0x0f, 0x01, 0x09,
++	0x01, 0x04, 0x00, 0xff, 0x00, 0xfa, 0x00, 0xf5, 0x00, 0xf0, 0x00, 0xeb, 0x00, 0xe6, 0x00, 0xe1,
++	0x00, 0xdc, 0x00, 0xd7, 0x00, 0xd2, 0x00, 0xce, 0x00, 0xc9, 0x00, 0xc4, 0x00, 0xc0, 0x00, 0xbb,
++	0x00, 0xb6, 0x00, 0xb2, 0x00, 0xad, 0x00, 0xa6, 0x00, 0xa0, 0x00, 0x99, 0x00, 0x99, 0x00, 0x99,
++	0x00, 0x99, 0x00, 0x99, 0x00, 0xa2, 0x00, 0x9f, 0x00, 0x99, 0x00, 0xa4, 0x00, 0x9e, 0x00, 0x9c,
++	0x00, 0x99, 0x00, 0xa3, 0x00, 0xa1, 0x00, 0x9c, 0x00, 0x99, 0x00, 0xa3, 0x00, 0x9e, 0x00, 0x9b,
++	0x00, 0x99, 0x00, 0xa6, 0x00, 0xa2, 0x00, 0xa0, 0x00, 0x9b, 0x00, 0x99, 0x00, 0xa1, 0x00, 0x9f,
++	0x00, 0x9b, 0x00, 0x99, 0x00, 0xa7, 0x00, 0xa3, 0x00, 0xa1, 0x00, 0x9f, 0x00, 0x9b, 0x00, 0x99,
++	0x00, 0xa4, 0x00, 0xa0, 0x00, 0x9f, 0x00, 0x9b, 0x00, 0x99, 0x00, 0xa5, 0x00, 0xa2, 0x00, 0xa0,
++	0x00, 0x9e, 0x00, 0x9b, 0x00, 0x99, 0x00, 0xa6, 0x00, 0xa3, 0x00, 0xa1, 0x00, 0xa0, 0x00, 0x9e,
++	0x00, 0x9b, 0x00, 0x99, 0x00, 0xa4, 0x00, 0xa2, 0x00, 0x9f, 0x00, 0x9e, 0x00, 0x9b, 0x00, 0x99,
++	0x00, 0xa6, 0x00, 0xa3, 0x00, 0xa2, 0x00, 0xa0, 0x00, 0x9f, 0x00, 0x9c, 0x00, 0x9a, 0x00, 0x99,
++	0x00, 0xa5, 0x00, 0xa3, 0x00, 0xa1, 0x00, 0x9e, 0x00, 0x9d, 0x00, 0x9a, 0x00, 0x99, 0x00, 0x97,
++	0x00, 0x94, 0x00, 0x92, 0x00, 0x90, 0x00, 0x8d, 0x00, 0x8b, 0x00, 0x88, 0x00, 0x86, 0x00, 0x84,
++	0x00, 0x81, 0x00, 0x7f, 0x00, 0x7d, 0x00, 0x7a, 0x00, 0x78, 0x00, 0x76, 0x00, 0x73, 0x00, 0x71,
++	0x00, 0x6e, 0x00, 0x6c, 0x00, 0x69, 0x00, 0x67, 0x00, 0x64, 0x00, 0x61, 0x00, 0x5f, 0x00, 0x5c,
++	0x00, 0x5a, 0x00, 0x57, 0x00, 0x55, 0x00, 0x53, 0x00, 0x51, 0x00, 0x4e, 0x00, 0x4c, 0x00, 0x4a,
++	0x00, 0x47, 0x00, 0x45, 0x00, 0x42, 0x00, 0x40, 0x00, 0x3d, 0x00, 0x3b, 0x00, 0x38, 0x00, 0x35,
++	0x00, 0x33, 0x00, 0x30, 0x00, 0x2e, 0x00, 0x2b, 0x00, 0x28, 0x00, 0x26, 0x00, 0x23, 0x00, 0x20,
++	0x00, 0x1e, 0x00, 0x1b, 0x00, 0x19, 0x00, 0x16, 0x00, 0x13, 0x00, 0x11, 0x00, 0x0e, 0x00, 0x23,
++	0x00, 0x20, 0x00, 0x1f, 0x00, 0x1e, 0x00, 0x1b, 0x00, 0x19, 0x00, 0x18, 0x00, 0x15, 0x00, 0x14,
++	0x00, 0x12, 0x00, 0x0f, 0x00, 0x0e, 0x00, 0x23, 0x00, 0x21, 0x00, 0x1f, 0x00, 0x1d, 0x00, 0x1b,
++	0x00, 0x19, 0x00, 0x17, 0x00, 0x16, 0x00, 0x13, 0x00, 0x12, 0x00, 0x0f, 0x00, 0x0e, 0x00, 0x23,
++	0x00, 0x21, 0x00, 0x1f, 0x00, 0x1d, 0x00, 0x1c, 0x00, 0x1a, 0x00, 0x18, 0x00, 0x17, 0x00, 0x15,
++	0x00, 0x13, 0x00, 0x12, 0x00, 0x0f, 0x00, 0x0e, 0x00, 0x20, 0x00, 0x1d, 0x00, 0x1c, 0x00, 0x1b,
++	0x00, 0x19, 0x00, 0x17, 0x00, 0x16, 0x00, 0x14, 0x00, 0x13, 0x00, 0x12, 0x00, 0x0f, 0x00, 0x0e,
++	0x00, 0x20, 0x00, 0x1e, 0x00, 0x1d, 0x00, 0x1a, 0x00, 0x19, 0x00, 0x17, 0x00, 0x16, 0x00, 0x15,
++	0x00, 0x12, 0x00, 0x11, 0x00, 0x0f, 0x00, 0x0e, 0x00, 0x28, 0x00, 0x25, 0x00, 0x23, 0x00, 0x20,
++	0x00, 0x1e, 0x00, 0x1a, 0x00, 0x18, 0x00, 0x15, 0x00, 0x13, 0x00, 0x10, 0x00, 0x0e, 0x00, 0x0e,
++};
++
++static const int ana38401_offset_gradation[65][10] = {
++	0, 49, 47, 45, 41, 35, 26, 16, 8, 0,
++	0, 42, 40, 36, 30, 28, 21, 14, 7, 0,
++	0, 34, 31, 27, 22, 18, 16, 10, 6, 0,
++	0, 31, 29, 25, 20, 17, 14, 9, 5, 0,
++	0, 28, 27, 23, 19, 16, 13, 9, 5, 0,
++	0, 26, 24, 19, 15, 13, 11, 8, 5, 0,
++	0, 23, 21, 17, 14, 11, 10, 7, 5, 0,
++	0, 22, 19, 15, 11, 10, 9, 7, 5, 0,
++	0, 19, 17, 13, 10, 9, 8, 6, 4, 0,
++	0, 18, 17, 13, 10, 9, 7, 6, 4, 0,
++	0, 17, 17, 13, 10, 8, 7, 6, 4, 0,
++	0, 16, 16, 13, 10, 8, 7, 6, 4, 0,
++	0, 16, 15, 12, 9, 7, 6, 5, 4, 0,
++	0, 15, 14, 11, 8, 6, 6, 5, 4, 0,
++	0, 14, 14, 10, 7, 6, 6, 5, 4, 0,
++	0, 14, 14, 10, 7, 6, 6, 5, 4, 0,
++	0, 13, 13, 10, 7, 6, 6, 5, 4, 0,
++	0, 12, 12, 9, 6, 5, 5, 4, 4, 0,
++	0, 12, 12, 9, 6, 5, 5, 4, 4, 0,
++	0, 12, 11, 8, 6, 5, 5, 4, 4, 0,
++	0, 12, 11, 8, 5, 4, 4, 4, 4, 0,
++	0, 12, 11, 8, 5, 4, 4, 4, 4, 0,
++	0, 12, 10, 7, 5, 4, 4, 4, 4, 0,
++	0, 11, 10, 7, 5, 4, 4, 4, 4, 0,
++	0, 11, 9, 7, 4, 4, 4, 4, 4, 0,
++	0, 11, 9, 7, 4, 4, 4, 4, 3, 0,
++	0, 11, 8, 6, 4, 4, 4, 4, 3, 0,
++	0, 11, 8, 6, 4, 4, 4, 4, 3, 0,
++	0, 10, 8, 6, 4, 3, 4, 4, 3, 0,
++	0, 9, 8, 5, 3, 3, 4, 4, 3, 0,
++	0, 9, 7, 5, 3, 3, 4, 3, 3, 0,
++	0, 8, 7, 5, 3, 3, 3, 3, 3, 0,
++	0, 8, 7, 5, 3, 3, 3, 3, 3, 0,
++	0, 8, 6, 5, 2, 3, 3, 3, 3, 0,
++	0, 7, 6, 5, 2, 3, 3, 3, 3, 0,
++	0, 6, 6, 4, 2, 3, 3, 3, 3, 0,
++	0, 6, 6, 4, 2, 2, 3, 3, 3, 0,
++	0, 6, 5, 4, 2, 2, 3, 2, 2, 0,
++	0, 5, 5, 4, 2, 2, 3, 2, 2, 0,
++	0, 5, 5, 3, 2, 2, 3, 3, 3, 0,
++	0, 5, 5, 3, 2, 2, 2, 4, 3, 0,
++	0, 5, 4, 3, 3, 2, 3, 3, 1, 0,
++	0, 5, 4, 3, 2, 2, 3, 4, 3, 0,
++	0, 4, 4, 3, 2, 2, 3, 4, 1, 0,
++	0, 4, 5, 3, 3, 2, 3, 3, 1, 0,
++	0, 4, 4, 3, 2, 1, 3, 3, 1, 0,
++	0, 2, 4, 3, 2, 2, 4, 4, 2, 0,
++	0, 2, 4, 3, 2, 2, 4, 4, 2, 0,
++	0, 2, 4, 2, 2, 2, 3, 4, 2, 0,
++	0, 2, 4, 3, 2, 2, 3, 3, 1, 0,
++	0, 2, 3, 2, 2, 2, 4, 4, 2, 0,
++	0, 2, 3, 2, 2, 2, 3, 3, 1, 0,
++	0, 1, 3, 1, 2, 2, 3, 4, 2, 0,
++	0, 1, 3, 1, 2, 2, 3, 4, 2, 0,
++	0, 1, 2, 1, 1, 1, 2, 3, 1, 0,
++	0, 1, 2, 1, 1, 1, 2, 3, 1, 0,
++	0, 1, 1, 0, 1, 1, 2, 2, 1, 0,
++	0, 0, 1, 0, 1, 1, 1, 2, 1, 0,
++	0, 0, 1, 0, 0, 0, 1, 1, 0, 0,
++	0, 0, 1, 0, 0, -1, 0, -1, -1, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, -1, -1, 0, 0, 0, -1, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++};
++
++static const int ana38401_offset_color[65][30] = {
++	0, 0, 0, 0, 0, 0, -3, 0, -7, 0,
++	0, -4, -3, 0, -5, -5, 2, -7, -6, 3,
++	-5, -7, 0, -4, -3, 0, -3, -5, 0, 0,
++	0, 0, 0, 0, 0, 0, -4, 0, -6, -2,
++	0, -4, -3, 2, -4, -5, 3, -7, -6, 2,
++	-5, -6, 0, -3, -2, 0, -1, -3, 0, 0,
++	0, 0, 0, 0, 0, 0, -4, 1, -6, -2,
++	1, -5, -4, 2, -4, -5, 3, -6, -6, 2,
++	-4, -5, 0, -3, -1, 0, 0, -1, 0, 1,
++	0, 0, 0, 0, 0, 0, -4, 1, -6, -2,
++	1, -4, -3, 2, -3, -5, 2, -6, -5, 2,
++	-3, -5, 0, -3, -1, 0, 0, -1, 0, 1,
++	0, 0, 0, 0, 0, 0, -3, 0, -6, -2,
++	2, -4, -3, 2, -4, -6, 3, -6, -5, 1,
++	-4, -4, 0, -2, -1, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -3, 0, -6, 0,
++	2, -5, -4, 2, -5, -6, 3, -5, -5, 1,
++	-4, -3, 0, -1, -1, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -2, 0, -4, -1,
++	2, -3, -4, 2, -4, -6, 4, -6, -5, 1,
++	-4, -1, 0, -1, -1, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -2, 0, -5, -1,
++	2, -3, -4, 2, -3, -6, 4, -6, -4, 1,
++	-3, -2, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -2, 0, -4, -1,
++	2, -3, -4, 2, -3, -7, 4, -6, -2, 1,
++	-3, -2, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -2, 0, -4, -1,
++	2, -3, -4, 2, -3, -7, 3, -6, -2, 1,
++	-3, -2, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -2, 0, -4, -1,
++	1, -3, -4, 2, -3, -7, 3, -6, -2, 1,
++	-3, -2, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -2, 0, -4, -1,
++	2, -3, -5, 2, -3, -6, 2, -5, -2, 1,
++	-3, -2, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -2, 1, -4, -1,
++	2, -3, -5, 2, -3, -6, 3, -6, -2, 1,
++	-2, -2, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -2, 2, -4, -1,
++	2, -3, -5, 2, -3, -6, 2, -5, -3, 1,
++	-2, -1, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -2, 2, -4, -1,
++	2, -2, -5, 1, -3, -6, 2, -5, -3, 1,
++	-2, -1, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -1, 2, -4, 0,
++	2, -2, -5, 1, -4, -6, 2, -5, -1, 1,
++	-2, -1, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -1, 3, -5, 0,
++	2, -2, -5, 1, -4, -6, 2, -4, -2, 0,
++	-2, -1, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -1, 4, -5, 0,
++	2, -2, -5, 1, -4, -5, 2, -4, -1, 0,
++	-2, -1, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -1, 4, -5, 0,
++	2, -2, -5, 1, -4, -5, 1, -4, -1, 0,
++	-2, -1, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -1, 4, -5, 0,
++	2, -2, -3, 1, -3, -5, 1, -4, 0, 0,
++	-1, -1, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -1, 4, -5, 0,
++	2, -2, -3, 1, -3, -5, 1, -4, 0, 0,
++	-1, -1, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -1, 3, -5, -1,
++	2, -2, -3, 1, -3, -5, 1, -4, 0, 0,
++	-1, -1, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -1, 4, -6, -1,
++	2, -3, -3, 1, -3, -4, 1, -4, 0, 0,
++	-1, -1, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -1, 4, -6, -1,
++	2, -3, -3, 1, -2, -3, 1, -3, 0, 0,
++	-1, -1, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -1, 4, -6, -1,
++	2, -3, -3, 0, -2, -3, 1, -3, 0, 0,
++	-1, -1, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -1, 4, -7, -1,
++	1, -4, -3, 0, -2, -3, 1, -3, 0, 0,
++	-1, -1, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -1, 4, -7, -2,
++	1, -4, -2, 0, -2, -3, 1, -3, 0, 0,
++	-1, -1, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -1, 4, -7, -2,
++	1, -4, -2, 0, -1, -3, 1, -3, 0, 0,
++	-1, 0, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -1, 4, -7, -2,
++	1, -4, -2, 0, -1, -3, 1, -3, 0, 0,
++	-1, 0, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -2, 4, -8, -2,
++	1, -4, -2, 0, -1, -2, 1, -2, 0, 0,
++	-1, 0, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -2, 4, -8, -2,
++	1, -4, -3, 0, -1, -1, 1, -2, 0, 0,
++	-1, -1, 0, 0, 0, 0, 0, 1, 0, 1,
++	0, 0, 0, 0, 0, 0, -3, 4, -8, -2,
++	1, -4, -3, 0, -1, -2, 1, -3, 0, 0,
++	-1, 0, 0, 0, 0, 0, 0, 1, 0, 1,
++	0, 0, 0, 0, 0, 0, -3, 3, -9, -2,
++	1, -4, -3, 0, -1, -2, 1, -3, 0, 0,
++	-1, 0, 0, 0, 0, 0, 0, 1, 0, 1,
++	0, 0, 0, 0, 0, 0, -4, 3, -9, -2,
++	0, -4, -4, 0, -1, -1, 1, -2, 0, 0,
++	-1, 0, 0, 0, 0, 0, 0, 1, 0, 1,
++	0, 0, 0, 0, 0, 0, -4, 3, -9, -2,
++	0, -4, -4, 0, -1, -1, 1, -2, 0, 0,
++	-1, 0, 0, 0, 0, 0, 0, 1, 0, 1,
++	0, 0, 0, 0, 0, 0, -5, 3, -9, -2,
++	0, -4, -4, 0, -2, 0, 1, -2, 0, 0,
++	-1, 0, 0, 0, 0, 0, 1, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -5, 3, -9, -2,
++	0, -4, -4, 0, -2, -1, 0, -2, 0, 0,
++	-1, 0, 0, 0, 0, 0, 1, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -5, 5, -11, -2,
++	1, -4, -4, 1, -3, -1, 0, -2, 0, 0,
++	-1, 0, 0, 0, 0, 0, 1, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -5, 5, -10, -2,
++	1, -4, -3, 1, -2, -1, 0, -2, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -5, 5, -10, -2,
++	1, -3, -2, 1, -2, 0, 1, -2, 0, 0,
++	0, -1, 0, 0, 0, 0, 0, 1, 0, 1,
++	0, 0, 0, 0, 0, 0, -4, 5, -10, -3,
++	1, -4, -4, 1, -3, -1, 0, -1, 0, 0,
++	-1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -5, 5, -11, -3,
++	1, -3, -3, 1, -2, -1, 0, -2, -1, 0,
++	-1, 0, 0, 0, 0, 0, 0, 1, 0, 1,
++	0, 0, 0, 0, 0, 0, -4, 5, -10, -4,
++	1, -4, -3, 1, -2, 0, 0, -1, 0, 0,
++	1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -5, 5, -10, -3,
++	1, -3, -2, 1, -2, 0, 0, -1, 0, 0,
++	-1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -4, 4, -9, -3,
++	1, -4, -4, 0, -2, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -5, 4, -10, -2,
++	1, -3, -2, 1, -2, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -3, 4, -8, -3,
++	1, -2, -2, 0, -2, -1, 0, -2, 0, 0,
++	0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -4, 4, -8, -3,
++	1, -2, -2, 0, -2, 0, 0, -1, 0, 0,
++	-1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -4, 4, -8, -3,
++	1, -3, -2, 0, -2, -1, 0, -1, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -5, 3, -8, -3,
++	1, -3, -2, 0, -2, 0, 0, 0, -1, 0,
++	0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -4, 3, -8, -4,
++	1, -2, -1, 0, -2, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -5, 3, -8, -3,
++	0, -2, -1, 0, -2, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
++	0, 0, 0, 0, 0, 0, -4, 3, -7, -4,
++	1, -2, 0, 0, -1, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 1, 0, 0, -1, 0, 0,
++	0, 0, 0, 0, 0, 0, -3, 2, -6, -4,
++	1, -2, 0, 0, -1, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 1, 0, 0, -1, 0, 0,
++	0, 0, 0, 0, 0, 0, -3, 2, -5, -2,
++	0, -2, 0, 0, 0, 0, 0, 0, -1, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -3, 1, -4, -2,
++	0, -2, 0, 0, 0, 0, 0, 0, -1, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -3, 1, -4, -1,
++	0, -2, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, -4, 1, -4, 0,
++	0, -1, 0, 0, 0, 0, 0, 0, -1, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++};
++
++static const int ana38401_gamma_curve_2p15[256] = {
++	0, 7, 30, 71, 132, 213, 315, 439, 586, 754, 946, 1161,
++	1400, 1663, 1950, 2262, 2599, 2961, 3348, 3761, 4199, 4663, 5154, 5671,
++	6214, 6784, 7381, 8005, 8656, 9335, 10040, 10774, 11535, 12324, 13141, 13986,
++	14859, 15761, 16691, 17649, 18637, 19653, 20698, 21772, 22875, 24007, 25169, 26360,
++	27581, 28831, 30111, 31421, 32760, 34130, 35529, 36959, 38419, 39909, 41429, 42980,
++	44562, 46174, 47817, 49490, 51195, 52930, 54696, 56494, 58322, 60182, 62073, 63995,
++	65948, 67933, 69950, 71998, 74078, 76189, 78333, 80508, 82715, 84954, 87224, 89528,
++	91863, 94230, 96630, 99062, 101526, 104022, 106552, 109113, 111708, 114334, 116994, 119686,
++	122411, 125169, 127960, 130784, 133641, 136530, 139453, 142409, 145399, 148421, 151477, 154566,
++	157688, 160844, 164034, 167257, 170513, 173803, 177127, 180484, 183875, 187300, 190759, 194252,
++	197778, 201339, 204933, 208562, 212224, 215921, 219652, 223417, 227217, 231050, 234918, 238821,
++	242757, 246729, 250734, 254775, 258849, 262959, 267103, 271282, 275495, 279743, 284026, 288344,
++	292697, 297084, 301507, 305964, 310457, 314984, 319547, 324145, 328778, 333446, 338149, 342888,
++	347661, 352471, 357315, 362195, 367110, 372061, 377047, 382069, 387126, 392219, 397348, 402512,
++	407712, 412948, 418219, 423526, 428869, 434248, 439663, 445113, 450600, 456122, 461681, 467275,
++	472906, 478572, 484275, 490014, 495789, 501600, 507448, 513332, 519252, 525208, 531201, 537230,
++	543296, 549398, 555536, 561711, 567923, 574171, 580455, 586777, 593134, 599529, 605960, 612428,
++	618933, 625474, 632052, 638668, 645319, 652008, 658734, 665497, 672296, 679133, 686006, 692917,
++	699865, 706850, 713872, 720931, 728027, 735160, 742331, 749539, 756784, 764066, 771386, 778743,
++	786138, 793569, 801039, 808545, 816089, 823671, 831290, 838947, 846641, 854373, 862143, 869950,
++	877794, 885677, 893597, 901555, 909550, 917584, 925655, 933764, 941911, 950095, 958318, 966578,
++	974877, 983213, 991588, 1000000,
++};
++
++static const int ana38401_gamma_curve_2p20[256] = {
++	0, 5, 23, 57, 107, 175, 262, 367, 493, 638, 805, 992,
++	1202, 1433, 1687, 1963, 2263, 2586, 2932, 3303, 3697, 4116, 4560, 5028,
++	5522, 6041, 6585, 7155, 7751, 8373, 9021, 9696, 10398, 11126, 11881, 12664,
++	13473, 14311, 15175, 16068, 16988, 17936, 18913, 19918, 20951, 22013, 23104, 24223,
++	25371, 26549, 27755, 28991, 30257, 31551, 32876, 34230, 35614, 37029, 38473, 39947,
++	41452, 42987, 44553, 46149, 47776, 49433, 51122, 52842, 54592, 56374, 58187, 60032,
++	61907, 63815, 65754, 67725, 69727, 71761, 73828, 75926, 78057, 80219, 82414, 84642,
++	86901, 89194, 91518, 93876, 96266, 98689, 101145, 103634, 106156, 108711, 111299, 113921,
++	116576, 119264, 121986, 124741, 127530, 130352, 133209, 136099, 139022, 141980, 144972, 147998,
++	151058, 154152, 157281, 160444, 163641, 166872, 170138, 173439, 176774, 180144, 183549, 186989,
++	190463, 193972, 197516, 201096, 204710, 208360, 212044, 215764, 219520, 223310, 227137, 230998,
++	234895, 238828, 242796, 246800, 250840, 254916, 259027, 263175, 267358, 271577, 275833, 280124,
++	284452, 288816, 293216, 297653, 302125, 306635, 311180, 315763, 320382, 325037, 329729, 334458,
++	339223, 344026, 348865, 353741, 358654, 363604, 368591, 373615, 378676, 383775, 388910, 394083,
++	399293, 404541, 409826, 415148, 420508, 425905, 431340, 436813, 442323, 447871, 453456, 459080,
++	464741, 470440, 476177, 481952, 487765, 493616, 499505, 505432, 511398, 517401, 523443, 529523,
++	535642, 541798, 547994, 554227, 560499, 566810, 573159, 579547, 585973, 592438, 598942, 605484,
++	612066, 618686, 625345, 632043, 638779, 645555, 652370, 659224, 666117, 673049, 680020, 687031,
++	694081, 701170, 708298, 715465, 722672, 729919, 737205, 744530, 751895, 759300, 766744, 774227,
++	781751, 789314, 796917, 804559, 812241, 819964, 827726, 835528, 843370, 851252, 859174, 867136,
++	875138, 883180, 891262, 899385, 907547, 915750, 923993, 932277, 940601, 948965, 957370, 965815,
++	974300, 982826, 991393, 1000000,
++};
++
++static const unsigned int ana38401_elvss_dim_table[40] = {
++	4, 10, 15, 20, 25, 27, 29, 30, 32, 34,
++	37, 39, 41, 44, 47, 50, 53, 56, 105, 111,
++	119, 126, 134, 143, 152, 162, 172, 183, 195, 207,
++	220, 234, 249, 265, 282, 300, 316, 333, 360, 500,
++};
++
++static const unsigned char ana38401_elvss_table[3][2][40] = {
++	0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x14, 0x14, 0x15, 0x15, 0x16, 0x16,
++	0x16, 0x17, 0x17, 0x18, 0x18, 0x19, 0x1a, 0x19, 0x19, 0x18, 0x18, 0x17,
++	0x16, 0x16, 0x15, 0x15, 0x15, 0x15, 0x14, 0x14, 0x14, 0x13, 0x13, 0x12,
++	0x11, 0x10, 0x0f, 0x0f, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x14, 0x14,
++	0x15, 0x15, 0x16, 0x16, 0x16, 0x17, 0x17, 0x18, 0x18, 0x19, 0x1a, 0x19,
++	0x19, 0x18, 0x18, 0x17, 0x16, 0x16, 0x15, 0x15, 0x15, 0x15, 0x14, 0x14,
++	0x14, 0x14, 0x14, 0x13, 0x12, 0x12, 0x11, 0x0f, 0x05, 0x06, 0x07, 0x08,
++	0x09, 0x0a, 0x0a, 0x0a, 0x0b, 0x0b, 0x0c, 0x0c, 0x0c, 0x0d, 0x0d, 0x0e,
++	0x0e, 0x0f, 0x10, 0x0f, 0x0f, 0x0e, 0x0e, 0x0d, 0x0c, 0x0c, 0x0b, 0x0b,
++	0x0b, 0x0b, 0x0a, 0x0a, 0x0a, 0x09, 0x09, 0x08, 0x07, 0x06, 0x05, 0x0f,
++	0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0a, 0x0a, 0x0b, 0x0b, 0x0c, 0x0c,
++	0x0c, 0x0d, 0x0d, 0x0e, 0x0e, 0x0f, 0x10, 0x0f, 0x0f, 0x0e, 0x0e, 0x0d,
++	0x0c, 0x0c, 0x0b, 0x0b, 0x0b, 0x0b, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x09,
++	0x08, 0x08, 0x07, 0x0f, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x06, 0x06,
++	0x07, 0x07, 0x08, 0x08, 0x08, 0x09, 0x09, 0x0a, 0x0a, 0x0b, 0x0c, 0x0b,
++	0x0b, 0x0a, 0x0a, 0x09, 0x08, 0x08, 0x07, 0x07, 0x07, 0x07, 0x06, 0x06,
++	0x06, 0x05, 0x05, 0x04, 0x03, 0x02, 0x01, 0x0f, 0x01, 0x02, 0x03, 0x04,
++	0x05, 0x06, 0x06, 0x06, 0x07, 0x07, 0x08, 0x08, 0x08, 0x09, 0x09, 0x0a,
++	0x0a, 0x0b, 0x0c, 0x0b, 0x0b, 0x0a, 0x0a, 0x09, 0x08, 0x08, 0x07, 0x07,
++	0x07, 0x07, 0x06, 0x06, 0x06, 0x05, 0x05, 0x04, 0x03, 0x02, 0x01, 0x0f,
++};
++
++#endif /* __ANA38401_TABLES_H */
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ana38401-tabs2.c b/drivers/gpu/drm/panel/panel-samsung-ana38401-tabs2.c
+index 2dcd960..3f4a021 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-ana38401-tabs2.c
++++ b/drivers/gpu/drm/panel/panel-samsung-ana38401-tabs2.c
+@@ -4,17 +4,23 @@
+  * for Galaxy Tab S2 9.7 Wi-Fi (SM-T810 / gts210wifi).
+  *
+  * Timings and init commands derived from T810XXS2DTK2 S-Boot and
+- * LineageOS 18.1 ana38401_mipi_lcd.c. Full per-unit MTP gamma/AID
+- * dimming calibration awaits physical SM-T810 hardware testing.
++ * LineageOS 18.1 ana38401_mipi_lcd.c. The driver reads the per-unit MTP
++ * gamma/ELVSS calibration over DSI, builds the brightness-dependent gamma
++ * table with Samsung's dynamic AID algorithm, and programs gamma, AID,
++ * ELVSS, ACL and CAPS on every brightness change, followed by the gamma
++ * update command.
+  */
+ 
+ #include <linux/backlight.h>
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
++#include <linux/math64.h>
++#include <linux/minmax.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/slab.h>
+ 
+ #include <video/mipi_display.h>
+ 
+@@ -22,6 +28,49 @@
+ #include <drm/drm_modes.h>
+ #include <drm/drm_panel.h>
+ 
++#include "ana38401-tables.h"
++
++#define ANA38401_LDI_ID_REG			0x04
++#define ANA38401_LDI_ID_LEN			3
++#define ANA38401_LDI_MTP_REG			0xd8
++#define ANA38401_LDI_MTP_OFFSET			0x5a
++#define ANA38401_LDI_MTP_LEN			33
++#define ANA38401_LDI_ELVSS_BASE_DEFAULT_REG	0xd2
++#define ANA38401_LDI_ELVSS_BASE_DEFAULT_OFFSET	112
++#define ANA38401_LDI_ELVSS_BASE_HBM_REG		0xd8
++#define ANA38401_LDI_ELVSS_BASE_HBM_OFFSET	129
++#define ANA38401_MAX_READ_LEN			33
++
++#define ANA38401_MAX_BRIGHTNESS			255
++#define ANA38401_DEFAULT_BRIGHTNESS		143
++#define ANA38401_GAMMA_PARAM_SIZE		34
++/* IBRIGHTNESS_39NT index in the vendor brightness level enum */
++#define ANA38401_IBRIGHTNESS_39NT		28
++
++enum {
++	ANA_IV_VT,
++	ANA_IV_3,
++	ANA_IV_11,
++	ANA_IV_23,
++	ANA_IV_35,
++	ANA_IV_51,
++	ANA_IV_87,
++	ANA_IV_151,
++	ANA_IV_203,
++	ANA_IV_255,
++	ANA_IV_MAX,
++};
++
++enum {
++	ANA_ACL_STATUS_0P,
++	ANA_ACL_STATUS_15P,
++	ANA_ACL_STATUS_MAX,
++};
++
++struct ana_rgb64 {
++	s64 rgb[ANA38401_CI_MAX];
++};
++
+ struct ana38401_panel {
+ 	struct drm_panel panel;
+ 	struct mipi_dsi_device *dsi;
+@@ -30,6 +79,9 @@ struct ana38401_panel {
+ 	struct gpio_desc *tcon_rdy_gpio;
+ 	struct mutex lock;
+ 	bool prepared;
++	bool elvss_base_valid[2];
++	u8 gamma_table[ANA38401_IBRIGHTNESS_MAX][ANA38401_GAMMA_PARAM_SIZE];
++	u8 elvss_base[2][2];
+ };
+ 
+ static inline struct ana38401_panel *to_ana38401(struct drm_panel *panel)
+@@ -37,6 +89,13 @@ static inline struct ana38401_panel *to_ana38401(struct drm_panel *panel)
+ 	return container_of(panel, struct ana38401_panel, panel);
+ }
+ 
++static const u8 ana38401_default_gamma[ANA38401_GAMMA_PARAM_SIZE] = {
++	0x83,
++	0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x80, 0x80, 0x00,
++	0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x80, 0x80, 0x00,
++	0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x80, 0x80, 0x00,
++};
++
+ /*
+  * T810XXS2DTK2 S-Boot (0x23e208b4..0x23e2091c) forces MIPI_DSI_DCS_LONG_WRITE
+  * (0x39) for 2-byte commands whose register byte is in 0xB1..0xB9. Mainline
+@@ -96,107 +155,576 @@ static int ana38401_dcs_write(struct ana38401_panel *ctx, const u8 *data,
+ 		ana38401_dcs_write(ctx, d, ARRAY_SIZE(d));		\
+ 	})
+ 
+-static int ana38401_apply_brightness(struct ana38401_panel *ctx, u32 brightness)
++/*
++ * The vendor driver issues read requests with two header bytes: the register
++ * and the requested length. DCS reads use MIPI_DSI_DCS_READ, while register
++ * bank reads in 0xD1..0xD9 use MIPI_DSI_GENERIC_READ_REQUEST_2_PARAM.
++ */
++static ssize_t ana38401_dcs_read(struct ana38401_panel *ctx, u8 addr,
++				 u8 *buf, size_t len)
+ {
+-	u16 aor;
+-	u8 aid[4];
+-	int ret;
++	struct mipi_dsi_device *dsi = ctx->dsi;
++	const struct mipi_dsi_host_ops *ops = dsi->host->ops;
++	u8 tx[2] = { addr, (u8)len };
++	struct mipi_dsi_msg msg = {
++		.channel = dsi->channel,
++		.tx_buf = tx,
++		.tx_len = sizeof(tx),
++		.rx_buf = buf,
++		.rx_len = len,
++	};
++	ssize_t ret;
++
++	if (!ops || !ops->transfer)
++		return -ENOSYS;
+ 
+-	if (brightness > 255)
+-		brightness = 255;
++	if (!len)
++		return -EINVAL;
+ 
+-	/*
+-	 * Map 0..255 onto ANA38401 AOR 0x017F (dimmest) .. 0x000E (brightest)
+-	 * with a quadratic curve matching perceptual brightness steps.
+-	 */
+-	if (brightness == 0)
+-		aor = 0x017f;
++	if (len > 2 && addr >= 0xd1 && addr <= 0xd9)
++		msg.type = MIPI_DSI_GENERIC_READ_REQUEST_2_PARAM;
++	else if (len > 2)
++		msg.type = MIPI_DSI_DCS_READ;
++	else if (len == 2)
++		msg.type = MIPI_DSI_GENERIC_READ_REQUEST_2_PARAM;
+ 	else
+-		aor = 383 - ((383 - 14) * brightness * brightness) / (255 * 255);
++		msg.type = MIPI_DSI_GENERIC_READ_REQUEST_1_PARAM;
+ 
+-	aid[0] = 0x90;
+-	aid[1] = (aor >> 8) & 0xff;
+-	aid[2] = 0x00;
+-	aid[3] = aor & 0xff;
++	if (dsi->mode_flags & MIPI_DSI_MODE_LPM)
++		msg.flags |= MIPI_DSI_MSG_USE_LPM;
+ 
+-	ret = ana38401_dcs_write(ctx, aid, sizeof(aid));
+-	if (ret)
++	ret = mipi_dsi_set_maximum_return_packet_size(dsi, len);
++	if (ret < 0)
+ 		return ret;
+ 
+-	ret = ana38401_dcs_write_seq(ctx, 0xb0, 0x35);
+-	if (ret)
+-		return ret;
++	ret = ops->transfer(dsi->host, &msg);
++	if (ret < 0)
++		dev_err(&dsi->dev,
++			"ANA38401 DCS read 0x%02x len %zu failed: %zd\n",
++			addr, len, ret);
+ 
+-	return ana38401_dcs_write_seq(ctx, 0xb2, 0x01);
++	return ret;
++}
++
++static int ana38401_dcs_write_reg(struct ana38401_panel *ctx, u8 reg, u8 val)
++{
++	u8 data[2] = { reg, val };
++
++	return ana38401_dcs_write(ctx, data, sizeof(data));
+ }
+ 
+-static int ana38401_init_sequence(struct ana38401_panel *ctx)
++static int ana38401_read_offset(struct ana38401_panel *ctx, u8 addr, u8 *buf,
++				size_t len, u32 offset)
+ {
++	size_t remain = len;
+ 	int ret;
+ 
+-	/* T810XXS2DTK2 S-Boot ana38401_power_on init sequence (0x23e43174..0x23e431ef) */
+-	ret = ana38401_dcs_write_seq(ctx, 0xb0, 0x75);
+-	if (ret)
+-		return ret;
+-	ret = ana38401_dcs_write_seq(ctx, 0xb2, 0x28);
+-	if (ret)
+-		return ret;
+-	ret = ana38401_dcs_write_seq(ctx, 0xb0, 0x7f);
+-	if (ret)
+-		return ret;
+-	ret = ana38401_dcs_write_seq(ctx, 0xb2, 0x15);
+-	if (ret)
+-		return ret;
+-	ret = ana38401_dcs_write_seq(ctx, MIPI_DCS_SET_TEAR_SCANLINE,
+-				     0x05, 0xf6);
+-	if (ret)
++	while (remain > 0) {
++		u8 wbuf[2] = { 0xb0, offset + (len - remain) };
++		size_t chunk = min_t(size_t, remain, ANA38401_MAX_READ_LEN);
++		ssize_t got;
++
++		ret = ana38401_dcs_write(ctx, wbuf, sizeof(wbuf));
++		if (ret)
++			return ret;
++
++		got = ana38401_dcs_read(ctx, addr, buf + (len - remain), chunk);
++		if (got != chunk) {
++			dev_err(&ctx->dsi->dev,
++				"ANA38401 read 0x%02x offset %u short: %zd/%zu\n",
++				addr, offset + (u32)(len - remain), got, chunk);
++			return got < 0 ? (int)got : -EIO;
++		}
++		remain -= chunk;
++	}
++
++	return len;
++}
++
++/* ---- Dynamic AID (ported from LineageOS dynamic_aid.c) ---- */
++
++static int ana_min_diff_gray(int in, const int *table, int table_cnt)
++{
++	int ret, i, min, temp;
++
++	ret = min = table[table_cnt] + 1;
++
++	for (i = 0; i <= table_cnt; i++) {
++		temp = table[i] - in;
++		if (temp < 0)
++			temp = -temp;
++
++		if (temp <= min) {
++			min = temp;
++			ret = i;
++		}
++
++		if (i && in >= table[i - 1] && in <= table[i])
++			break;
++	}
++
++	return ret;
++}
++
++struct ana_aid_ctx {
++	const int *mtp;
++	int vreg;
++	int vref_h;
++	struct ana_rgb64 point_voltages[ANA_IV_MAX];
++	struct ana_rgb64 output_voltages[256];
++	int l_lookup_table[256];
++	int l_value[ANA_IV_MAX];
++	int m_gray[ANA_IV_MAX];
++	struct ana_rgb64 m_voltage[ANA_IV_MAX];
++};
++
++static void ana_calc_point_voltages(struct ana_aid_ctx *aid)
++{
++	int iv, c;
++	s64 v0 = aid->vreg;
++	s64 t1, t2;
++
++	for (c = 0; c < ANA38401_CI_MAX; c++) {
++		int idx = ana38401_gamma_default[c] + aid->mtp[c];
++
++		idx = clamp(idx, 0, (int)ARRAY_SIZE(ana38401_vt_voltage_value) - 1);
++		t1 = v0;
++		t2 = v0 * ana38401_vt_voltage_value[idx];
++		aid->point_voltages[0].rgb[c] =
++			t1 - div_s64(t2, ana38401_gamma_formula_denominator[0]);
++	}
++
++	for (iv = ANA_IV_MAX - 1; iv > 0; iv--) {
++		const int *vd = &ana38401_gamma_default[iv * ANA38401_CI_MAX];
++		const int *mtp = &aid->mtp[iv * ANA38401_CI_MAX];
++		int numerator = ana38401_gamma_formula_numerator[iv];
++		int denominator = ana38401_gamma_formula_denominator[iv];
++
++		for (c = 0; c < ANA38401_CI_MAX; c++) {
++			if (iv == ANA_IV_3) {
++				t1 = v0;
++				t2 = v0 - aid->point_voltages[iv + 1].rgb[c];
++			} else if (iv == ANA_IV_MAX - 1) {
++				t1 = v0;
++				t2 = v0 - aid->vref_h;
++			} else {
++				t1 = aid->point_voltages[0].rgb[c];
++				t2 = aid->point_voltages[0].rgb[c] -
++				     aid->point_voltages[iv + 1].rgb[c];
++			}
++			t2 *= vd[c] + mtp[c] + numerator;
++			aid->point_voltages[iv].rgb[c] = t1 - div_s64(t2, denominator);
++		}
++	}
++}
++
++static void ana_calc_output_voltages(struct ana_aid_ctx *aid)
++{
++	int iv, i, c;
++
++	for (iv = ANA_IV_MAX - 1; iv > 0; iv--) {
++		int v_cnt = ana38401_index_voltage_table[iv] -
++			    ana38401_index_voltage_table[iv - 1];
++		int v_idx = ana38401_index_voltage_table[iv];
++		struct ana_rgb64 v, v_diff;
++
++		for (c = 0; c < ANA38401_CI_MAX; c++) {
++			v.rgb[c] = aid->point_voltages[iv].rgb[c];
++			v_diff.rgb[c] = aid->point_voltages[iv - 1].rgb[c] -
++				       aid->point_voltages[iv].rgb[c];
++		}
++
++		if (iv == ANA_IV_3)
++			for (c = 0; c < ANA38401_CI_MAX; c++)
++				v_diff.rgb[c] = aid->vreg -
++						aid->point_voltages[iv].rgb[c];
++
++		for (i = 0; i < v_cnt; i++, v_idx--)
++			for (c = 0; c < ANA38401_CI_MAX; c++)
++				aid->output_voltages[v_idx].rgb[c] =
++					v.rgb[c] + v_diff.rgb[c] * i / v_cnt;
++	}
++
++	for (c = 0; c < ANA38401_CI_MAX; c++)
++		aid->output_voltages[0].rgb[c] = aid->vreg;
++}
++
++static void ana_init_l_lookup_table(struct ana_aid_ctx *aid, int ibr_top)
++{
++	int iv;
++
++	for (iv = 0; iv <= 255; iv++)
++		aid->l_lookup_table[iv] =
++			(ibr_top * ana38401_gamma_curve_2p20[iv] + 50) / 100;
++}
++
++static void ana_calc_gamma(struct ana_aid_ctx *aid, int ibr, int *result)
++{
++	int iv, c;
++
++	for (iv = ANA_IV_MAX - 1; iv > 0; iv--) {
++		const int *mtp = &aid->mtp[iv * ANA38401_CI_MAX];
++		int *res = &result[iv * ANA38401_CI_MAX];
++		int numerator = ana38401_gamma_formula_numerator[iv];
++		int denominator = ana38401_gamma_formula_denominator[iv];
++
++		for (c = 0; c < ANA38401_CI_MAX; c++) {
++			s64 t1, t2;
++			int v;
++
++			if (iv == ANA_IV_3) {
++				t1 = aid->vreg - aid->m_voltage[iv].rgb[c];
++				t2 = aid->vreg - aid->m_voltage[iv + 1].rgb[c];
++			} else if (iv == ANA_IV_MAX - 1) {
++				t1 = aid->vreg - aid->m_voltage[iv].rgb[c];
++				t2 = aid->vreg - aid->vref_h;
++			} else {
++				t1 = aid->m_voltage[0].rgb[c] -
++				     aid->m_voltage[iv].rgb[c];
++				t2 = aid->m_voltage[0].rgb[c] -
++				     aid->m_voltage[iv + 1].rgb[c];
++			}
++
++			if (t2 == 0)
++				v = 0;
++			else
++				v = (int)div64_s64((t1 + 1) * denominator, t2) -
++				    numerator;
++
++			v -= mtp[c];
++			v += ana38401_offset_color[ibr][iv * ANA38401_CI_MAX + c];
++
++			if (v < 0)
++				v = 0;
++			if (v > 255 && iv != ANA_IV_MAX - 1)
++				v = 255;
++			res[c] = v;
++		}
++	}
++
++	for (c = 0; c < ANA38401_CI_MAX; c++)
++		result[c] = ana38401_gamma_default[c];
++}
++
++static int ana_dynamic_aid(const int *mtp, int *gamma)
++{
++	struct ana_aid_ctx *aid;
++	int ibr, iv, c;
++	int ibr_top = ana38401_index_brightness_table[ANA38401_IBRIGHTNESS_MAX - 1];
++
++	aid = kzalloc(sizeof(*aid), GFP_KERNEL);
++	if (!aid)
++		return -ENOMEM;
++
++	aid->mtp = mtp;
++	aid->vreg = 6800 * 100;
++	aid->vref_h = 150000;
++
++	ana_calc_point_voltages(aid);
++	ana_calc_output_voltages(aid);
++	ana_init_l_lookup_table(aid, ibr_top);
++
++	for (ibr = 0; ibr < ANA38401_IBRIGHTNESS_MAX; ibr++) {
++		const int *curve = ibr < 64 ? ana38401_gamma_curve_2p15 :
++					      ana38401_gamma_curve_2p20;
++		int *result = &gamma[ibr * ANA_IV_MAX * ANA38401_CI_MAX];
++
++		for (iv = ANA_IV_MAX - 1; iv >= 0; iv--) {
++			if (iv == ANA_IV_MAX - 1)
++				aid->l_value[iv] =
++					ana38401_brightness_base_table[ibr] * 10000;
++			else
++				aid->l_value[iv] =
++					(ana38401_brightness_base_table[ibr] *
++					 curve[ana38401_index_voltage_table[iv]] + 50) / 100;
++		}
++
++		for (iv = ANA_IV_MAX - 1; iv >= 0; iv--) {
++			int g = ana_min_diff_gray(aid->l_value[iv],
++						  aid->l_lookup_table, 255);
++
++			g += ana38401_offset_gradation[ibr][iv];
++			aid->m_gray[iv] = clamp(g, 0, 255);
++		}
++
++		for (iv = ANA_IV_MAX - 1; iv > 0; iv--)
++			for (c = 0; c < ANA38401_CI_MAX; c++)
++				aid->m_voltage[iv].rgb[c] =
++					aid->output_voltages[aid->m_gray[iv]].rgb[c];
++
++		for (c = 0; c < ANA38401_CI_MAX; c++)
++			aid->m_voltage[0].rgb[c] = aid->point_voltages[0].rgb[c];
++
++		ana_calc_gamma(aid, ibr, result);
++	}
++
++	kfree(aid);
++	return 0;
++}
++
++static void ana38401_init_mtp_data(const u8 *mtp_data, int *mtp)
++{
++	int i, c, j;
++	int mtp_v0[ANA38401_CI_MAX];
++
++	memset(mtp, 0, sizeof(int) * ANA_IV_MAX * ANA38401_CI_MAX);
++
++	for (c = 0; c < ANA38401_CI_MAX; c++) {
++		for (i = ANA_IV_11, j = 0; i < ANA_IV_MAX; i++, j++)
++			mtp[i * ANA38401_CI_MAX + c] = mtp_data[11 * c + j];
++
++		mtp[ANA_IV_3 * ANA38401_CI_MAX + c] = mtp_data[11 * c + j++];
++		mtp_v0[c] = mtp_data[11 * c + j++];
++		mtp[ANA_IV_VT * ANA38401_CI_MAX + c] = mtp_data[11 * c + j++];
++	}
++
++	for (c = 0; c < ANA38401_CI_MAX; c++) {
++		for (i = ANA_IV_3, j = 0; i <= ANA_IV_203; i++, j++) {
++			if (mtp[i * ANA38401_CI_MAX + c] & 0x80) {
++				mtp[i * ANA38401_CI_MAX + c] &= 0x7f;
++				mtp[i * ANA38401_CI_MAX + c] *= -1;
++			}
++		}
++		if (mtp_v0[c] & 0x80)
++			mtp[ANA_IV_255 * ANA38401_CI_MAX + c] *= -1;
++	}
++}
++
++static int ana38401_build_gamma_tables(struct ana38401_panel *ctx,
++				       const u8 *mtp_data)
++{
++	const int total = ANA38401_IBRIGHTNESS_MAX * ANA_IV_MAX *
++			  ANA38401_CI_MAX;
++	int mtp[ANA_IV_MAX * ANA38401_CI_MAX];
++	int *gamma;
++	int ibr, c, j, v;
++	int ret;
++
++	gamma = kcalloc(total, sizeof(int), GFP_KERNEL);
++	if (!gamma)
++		return -ENOMEM;
++
++	ana38401_init_mtp_data(mtp_data, mtp);
++	ret = ana_dynamic_aid(mtp, gamma);
++	if (ret) {
++		kfree(gamma);
+ 		return ret;
++	}
+ 
+-	/* Default gamma/TCON init table (S-Boot 0x23e4319c, 34 bytes) + 0x90 (4 bytes) */
+-	ret = ana38401_dcs_write_seq(ctx,
+-		0x83, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+-		0x00, 0x80, 0x80, 0x00, 0x80, 0x80, 0x80, 0x80,
+-		0x80, 0x80, 0x80, 0x00, 0x80, 0x80, 0x00, 0x80,
+-		0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x80,
+-		0x80, 0x00);
++	for (ibr = 0; ibr < ANA38401_IBRIGHTNESS_MAX; ibr++) {
++		int *g = &gamma[ibr * ANA_IV_MAX * ANA38401_CI_MAX];
++
++		for (j = 0; j < ANA_IV_MAX * ANA38401_CI_MAX; j++) {
++			int ng = g[j] + mtp[j];
++
++			if (ng < 0)
++				ng = 0;
++			if (j / ANA38401_CI_MAX != ANA_IV_MAX - 1 && ng > 255)
++				ng = 255;
++			g[j] = ng;
++		}
++
++		ctx->gamma_table[ibr][0] = 0x83;
++		j = 1;
++		for (c = 0; c < ANA38401_CI_MAX; c++) {
++			for (v = ANA_IV_11; v < ANA_IV_MAX; v++)
++				ctx->gamma_table[ibr][j++] =
++					g[v * ANA38401_CI_MAX + c] & 0xff;
++			ctx->gamma_table[ibr][j++] =
++				g[ANA_IV_3 * ANA38401_CI_MAX + c] & 0xff;
++			ctx->gamma_table[ibr][j++] =
++				(g[ANA_IV_255 * ANA38401_CI_MAX + c] & 0x100) ?
++				0x80 : 0x00;
++			ctx->gamma_table[ibr][j++] =
++				g[ANA_IV_VT * ANA38401_CI_MAX + c] & 0xff;
++		}
++	}
++
++	kfree(gamma);
++	return 0;
++}
++
++static void ana38401_fill_default_gamma(struct ana38401_panel *ctx)
++{
++	int ibr;
++
++	for (ibr = 0; ibr < ANA38401_IBRIGHTNESS_MAX; ibr++)
++		memcpy(ctx->gamma_table[ibr], ana38401_default_gamma,
++		       ANA38401_GAMMA_PARAM_SIZE);
++}
++
++/* ---- Panel calibration read and brightness update ---- */
++
++static int ana38401_read_calibration(struct ana38401_panel *ctx)
++{
++	u8 id[ANA38401_LDI_ID_LEN] = { 0 };
++	u8 mtp[ANA38401_LDI_MTP_LEN] = { 0 };
++	u8 val;
++	bool all_zero = true, all_ff = true;
++	int ret, i;
++
++	ret = ana38401_dcs_read(ctx, ANA38401_LDI_ID_REG, id, sizeof(id));
++	if (ret == sizeof(id))
++		dev_info(&ctx->dsi->dev, "ANA38401 ID: %02x %02x %02x\n",
++			 id[0], id[1], id[2]);
++	else
++		dev_warn(&ctx->dsi->dev, "ANA38401 ID read failed: %d\n", ret);
++
++	ret = ana38401_read_offset(ctx, ANA38401_LDI_MTP_REG, mtp,
++				   sizeof(mtp), ANA38401_LDI_MTP_OFFSET);
++	if (ret == sizeof(mtp)) {
++		for (i = 0; i < ANA38401_LDI_MTP_LEN; i++) {
++			if (mtp[i] != 0x00)
++				all_zero = false;
++			if (mtp[i] != 0xff)
++				all_ff = false;
++		}
++	}
++
++	if (ret == sizeof(mtp) && !all_zero && !all_ff) {
++		dev_info(&ctx->dsi->dev, "ANA38401 MTP read ok: %*ph\n",
++			 ANA38401_LDI_MTP_LEN, mtp);
++		ret = ana38401_build_gamma_tables(ctx, mtp);
++		if (ret) {
++			dev_warn(&ctx->dsi->dev,
++				 "ANA38401 gamma build failed: %d, using default\n",
++				 ret);
++			ana38401_fill_default_gamma(ctx);
++		}
++	} else {
++		dev_warn(&ctx->dsi->dev,
++			 "ANA38401 MTP read invalid (ret=%d), using default gamma\n",
++			 ret);
++		ana38401_fill_default_gamma(ctx);
++	}
++
++	ret = ana38401_read_offset(ctx, ANA38401_LDI_ELVSS_BASE_DEFAULT_REG,
++				   &val, 1,
++				   ANA38401_LDI_ELVSS_BASE_DEFAULT_OFFSET);
++	if (ret == 1) {
++		ctx->elvss_base[0][0] = 0xb2;
++		ctx->elvss_base[0][1] = val;
++		ctx->elvss_base_valid[0] = true;
++		dev_info(&ctx->dsi->dev, "ANA38401 ELVSS base default: 0x%02x\n",
++			 val);
++	} else {
++		dev_warn(&ctx->dsi->dev,
++			 "ANA38401 ELVSS base default read failed: %d\n", ret);
++	}
++
++	ret = ana38401_read_offset(ctx, ANA38401_LDI_ELVSS_BASE_HBM_REG, &val, 1,
++				   ANA38401_LDI_ELVSS_BASE_HBM_OFFSET);
++	if (ret == 1) {
++		ctx->elvss_base[1][0] = 0xb2;
++		ctx->elvss_base[1][1] = val;
++		ctx->elvss_base_valid[1] = true;
++		dev_info(&ctx->dsi->dev, "ANA38401 ELVSS base HBM: 0x%02x\n",
++			 val);
++	} else {
++		dev_warn(&ctx->dsi->dev,
++			 "ANA38401 ELVSS base HBM read failed: %d\n", ret);
++	}
++
++	return 0;
++}
++
++static int ana38401_update_brightness(struct ana38401_panel *ctx,
++				      int brightness)
++{
++	static const u8 acl_cutoff[ANA_ACL_STATUS_MAX] = { 0x10, 0x12 };
++	static const u8 acl_opr[ANA_ACL_STATUS_MAX] = { 0x04, 0x05 };
++	static const u8 caps_val[2] = { 0x81, 0x85 };
++	u32 nit;
++	u8 aid[4];
++	u8 val;
++	int ibr, elvss_level, acl, caps;
++	int i, ret;
++
++	brightness = clamp(brightness, 0, ANA38401_MAX_BRIGHTNESS);
++	ibr = ana38401_brightness_table[brightness];
++	nit = ana38401_index_brightness_table[ibr];
++
++	elvss_level = ANA38401_ELVSS_STATUS_MAX - 1;
++	for (i = 0; i < ANA38401_ELVSS_STATUS_MAX; i++) {
++		if (nit <= ana38401_elvss_dim_table[i]) {
++			elvss_level = i;
++			break;
++		}
++	}
++
++	/* ACL is disabled at the top normal brightness step, else 15 %. */
++	acl = (brightness == ANA38401_MAX_BRIGHTNESS) ?
++		ANA_ACL_STATUS_0P : ANA_ACL_STATUS_15P;
++	caps = (ibr <= ANA38401_IBRIGHTNESS_39NT) ? 0 : 1;
++
++	aid[0] = 0x90;
++	aid[1] = ana38401_inter_aor_cmd[brightness][0];
++	aid[2] = 0x00;
++	aid[3] = ana38401_inter_aor_cmd[brightness][1];
++
++	/* 1. Gamma */
++	ret = ana38401_dcs_write(ctx, ctx->gamma_table[ibr],
++				 ANA38401_GAMMA_PARAM_SIZE);
+ 	if (ret)
+ 		return ret;
+-	ret = ana38401_dcs_write_seq(ctx, 0x90, 0x00, 0x00, 0xd5);
++
++	/* 2. AID */
++	ret = ana38401_dcs_write(ctx, aid, sizeof(aid));
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = ana38401_dcs_write_seq(ctx, 0xb0, 0x67);
++	/* 3. ELVSS */
++	ret = ana38401_dcs_write_reg(ctx, 0xb0, 0x67);
+ 	if (ret)
+ 		return ret;
+-	ret = ana38401_dcs_write_seq(ctx, 0xb2, 0x0f);
++	val = ana38401_elvss_table[0][acl][elvss_level];
++	ret = ana38401_dcs_write_reg(ctx, 0xb2, val);
+ 	if (ret)
+ 		return ret;
+-	ret = ana38401_dcs_write_seq(ctx, 0xb0, 0x4d);
++
++	/* 4. ELVSS base */
++	if (ctx->elvss_base_valid[0]) {
++		ret = ana38401_dcs_write_reg(ctx, 0xb0, 0x70);
++		if (ret)
++			return ret;
++		ret = ana38401_dcs_write(ctx, ctx->elvss_base[0], 2);
++		if (ret)
++			return ret;
++	}
++
++	/* 5. ACL */
++	ret = ana38401_dcs_write_reg(ctx, 0xb0, 0x36);
+ 	if (ret)
+ 		return ret;
+-	ret = ana38401_dcs_write_seq(ctx, 0xb2, 0x04);
++	ret = ana38401_dcs_write_reg(ctx, 0xb2, acl_cutoff[acl]);
+ 	if (ret)
+ 		return ret;
+-	ret = ana38401_dcs_write_seq(ctx, 0xb0, 0x36);
++	ret = ana38401_dcs_write_reg(ctx, 0xb0, 0x4d);
+ 	if (ret)
+ 		return ret;
+-	ret = ana38401_dcs_write_seq(ctx, 0xb2, 0x10);
++	ret = ana38401_dcs_write_reg(ctx, 0xb2, acl_opr[acl]);
+ 	if (ret)
+ 		return ret;
+-	ret = ana38401_dcs_write_seq(ctx, 0xb0, 0x6d);
++
++	/* 6. CAPS */
++	ret = ana38401_dcs_write_reg(ctx, 0xb0, 0x6d);
+ 	if (ret)
+ 		return ret;
+-	ret = ana38401_dcs_write_seq(ctx, 0xb2, 0x85);
++	ret = ana38401_dcs_write_reg(ctx, 0xb2, caps_val[caps]);
+ 	if (ret)
+ 		return ret;
+-	ret = ana38401_dcs_write_seq(ctx, 0xb0, 0x35);
++
++	/* 7. Gamma update */
++	ret = ana38401_dcs_write_reg(ctx, 0xb0, 0x35);
+ 	if (ret)
+ 		return ret;
+-	ret = ana38401_dcs_write_seq(ctx, 0xb2, 0x01);
++	ret = ana38401_dcs_write_reg(ctx, 0xb2, 0x01);
+ 	if (ret)
+ 		return ret;
+ 
+-	msleep(225);
++	dev_dbg(&ctx->dsi->dev,
++		"brightness=%d ibr=%d nit=%u elvss=%d acl=%d caps=%d\n",
++		brightness, ibr, nit, elvss_level, acl, caps);
+ 
+ 	return 0;
+ }
+@@ -236,32 +764,64 @@ static int ana38401_prepare(struct drm_panel *panel)
+ 	}
+ 	msleep(5);
+ 
+-	{
+-		u8 id[3] = { 0 };
+-		ssize_t id_ret;
++	/* LineageOS ldi_init order: wait 1 ms, INTR setting, read ID */
++	usleep_range(1000, 1100);
++	ret = ana38401_dcs_write_reg(ctx, 0xb0, 0x75);
++	if (ret)
++		goto err_power;
++	ret = ana38401_dcs_write_reg(ctx, 0xb2, 0x28);
++	if (ret)
++		goto err_power;
+ 
+-		mipi_dsi_set_maximum_return_packet_size(ctx->dsi, sizeof(id));
+-		id_ret = mipi_dsi_dcs_read(ctx->dsi, MIPI_DCS_GET_DISPLAY_ID,
+-					     id, sizeof(id));
+-		dev_info(&ctx->dsi->dev, "ANA38401 ID: %02x %02x %02x (ret=%zd)\n",
+-			 id[0], id[1], id[2], id_ret);
+-	}
++	ret = ana38401_read_calibration(ctx);
++	if (ret)
++		goto err_power;
+ 
+-	ret = ana38401_init_sequence(ctx);
+-	if (ret < 0) {
+-		dev_err(&ctx->dsi->dev, "ANA38401 init sequence failed: %d\n", ret);
+-		regulator_disable(ctx->power);
+-		return ret;
+-	}
++	/* Common setting */
++	ret = ana38401_dcs_write_reg(ctx, 0xb0, 0x7f);
++	if (ret)
++		goto err_power;
++	ret = ana38401_dcs_write_reg(ctx, 0xb2, 0x15);
++	if (ret)
++		goto err_power;
++	ret = ana38401_dcs_write_seq(ctx, MIPI_DCS_SET_TEAR_SCANLINE,
++				     0x05, 0xf6);
++	if (ret)
++		goto err_power;
++
++	/* Change gamma offset index */
++	ret = ana38401_dcs_write_reg(ctx, 0xb0, 0xbc);
++	if (ret)
++		goto err_power;
++	ret = ana38401_dcs_write_reg(ctx, 0xb2, 0x04);
++	if (ret)
++		goto err_power;
+ 
+ 	mutex_lock(&ctx->lock);
+ 	ctx->prepared = true;
+-	if (ctx->panel.backlight)
+-		ana38401_apply_brightness(ctx, backlight_get_brightness(ctx->panel.backlight));
++	ret = ana38401_update_brightness(ctx,
++		backlight_get_brightness(ctx->panel.backlight));
+ 	mutex_unlock(&ctx->lock);
++	if (ret) {
++		dev_err(&ctx->dsi->dev, "ANA38401 brightness setup failed: %d\n",
++			ret);
++		goto err_prepared;
++	}
++
++	/* Display On (29h) must follow TCON_RDY by >220 ms */
++	msleep(225);
+ 
+ 	dev_info(&ctx->dsi->dev, "ANA38401 prepared\n");
+ 	return 0;
++
++err_prepared:
++	mutex_lock(&ctx->lock);
++	ctx->prepared = false;
++	mutex_unlock(&ctx->lock);
++err_power:
++	dev_err(&ctx->dsi->dev, "ANA38401 init sequence failed: %d\n", ret);
++	regulator_disable(ctx->power);
++	return ret;
+ }
+ 
+ static int ana38401_enable(struct drm_panel *panel)
+@@ -336,7 +896,8 @@ static int ana38401_bl_update_status(struct backlight_device *bl)
+ 
+ 	mutex_lock(&ctx->lock);
+ 	if (ctx->prepared)
+-		ret = ana38401_apply_brightness(ctx, backlight_get_brightness(bl));
++		ret = ana38401_update_brightness(ctx,
++						 backlight_get_brightness(bl));
+ 	mutex_unlock(&ctx->lock);
+ 
+ 	return ret;
+@@ -360,8 +921,8 @@ static int ana38401_probe(struct mipi_dsi_device *dsi)
+ 	struct ana38401_panel *ctx;
+ 	struct backlight_properties props = {
+ 		.type = BACKLIGHT_RAW,
+-		.brightness = 143,
+-		.max_brightness = 255,
++		.brightness = ANA38401_DEFAULT_BRIGHTNESS,
++		.max_brightness = ANA38401_MAX_BRIGHTNESS,
+ 	};
+ 
+ 	ctx = devm_kzalloc(dev, sizeof(*ctx), GFP_KERNEL);
+-- 
+2.56.0.windows.2
+
