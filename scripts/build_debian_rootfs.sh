@@ -27,7 +27,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,labwc,lxqt-session,lxqt-panel,lxqt-config,lxqt-runner,lxqt-policykit,lxqt-qtplugin,lxqt-sudo,lxqt-themes,lxqt-system-theme,pcmanfm-qt,qterminal,featherpad,pavucontrol-qt,qt6-wayland,waybar,foot,fuzzel,wvkbd,wlr-randr,wl-clipboard,stress-ng,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,alsa-ucm-conf,brightnessctl"
+PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,labwc,lxqt-session,lxqt-panel,lxqt-config,lxqt-runner,lxqt-policykit,lxqt-qtplugin,lxqt-sudo,lxqt-themes,lxqt-system-theme,lxqt-menu-data,pcmanfm-qt,qterminal,featherpad,pavucontrol-qt,qt6-wayland,qt6-svg-plugins,adwaita-icon-theme-legacy,waybar,foot,fuzzel,wvkbd,wlr-randr,wl-clipboard,stress-ng,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,alsa-ucm-conf,brightnessctl"
 
 echo ">>> Running mmdebstrap for Debian 13 (Trixie) arm64"
 mmdebstrap --arch=arm64 --variant=minbase \
@@ -175,7 +175,9 @@ mkdir -p "$MNT/usr/local/bin" "$MNT/etc/greetd"
 cat > "$MNT/usr/local/bin/t810-lxqt-wayland" <<'EOF'
 #!/bin/sh
 export XDG_SESSION_TYPE=wayland
-export XDG_CURRENT_DESKTOP=LXQt
+export XDG_CURRENT_DESKTOP=LXQt:labwc
+export XDG_SESSION_DESKTOP=LXQt
+export XDG_MENU_PREFIX=lxqt-
 export QT_QPA_PLATFORM=wayland
 export MOZ_ENABLE_WAYLAND=1
 export GDK_BACKEND=wayland
@@ -239,23 +241,113 @@ echo "tablet:tablet" | chpasswd
 echo "tablet ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/tablet
 chmod 440 /etc/sudoers.d/tablet
 
-mkdir -p /home/tablet/.config/labwc /home/tablet/Desktop /home/tablet/.local/share/applications
+mkdir -p /home/tablet/.config/labwc /home/tablet/.config/lxqt /home/tablet/.config/pcmanfm-qt/lxqt /home/tablet/Desktop /home/tablet/.local/share/applications
 cat > /home/tablet/.config/labwc/autostart <<'AUTOSTART'
-wlr-randr --output DSI-1 --scale 1.5 &
+wlr-randr --output DSI-1 --scale 1.5
+lxqt-policykit-agent &
 lxqt-panel &
-pcmanfm-qt --desktop &
+pcmanfm-qt --desktop --profile lxqt &
 AUTOSTART
-touch /home/tablet/.config/labwc/.t810_lxqt_v1
-cat > /home/tablet/Desktop/keyboard.desktop <<'KBD'
+
+# LXQt panel: preferred_backend + XDG_CURRENT_DESKTOP=LXQt:labwc select wlroots WM backend
+cat > /home/tablet/.config/lxqt/lxqt.conf <<'LXQTCONF'
+[General]
+__userfile__=true
+theme=frost
+icon_theme=Adwaita
+LXQTCONF
+cat > /home/tablet/.config/lxqt/panel.conf <<'PANELCONF'
+[General]
+__userfile__=true
+panels=panel1
+preferred_backend=LXQt:wlroots
+
+[panel1]
+alignment=-1
+animation-duration=0
+background-image=
+desktop=0
+hidable=false
+hide-on-overlap=false
+iconSize=32
+lineCount=1
+lockPanel=false
+opacity=100
+panelSize=48
+plugins=mainmenu,taskbar,statusnotifier,volume,worldclock,keyboard,showdesktop
+position=Bottom
+reserve-space=true
+show-delay=0
+visible-margin=false
+width=100
+width-percent=true
+
+[mainmenu]
+alignment=Left
+type=mainmenu
+
+[taskbar]
+alignment=Left
+buttonWidth=220
+closeOnMiddleClick=true
+groupingEnabled=false
+type=taskbar
+
+[statusnotifier]
+alignment=Right
+type=statusnotifier
+
+[volume]
+alignment=Right
+device=0
+type=volume
+
+[worldclock]
+alignment=Right
+type=worldclock
+
+[keyboard]
+alignment=Right
+command=printf Keyboard
+icon=input-keyboard
+maxWidth=200
+repeat=false
+runWithBash=true
+click=sm-t810-power keyboard toggle
+text=Keyboard
+tooltip=On-Screen Keyboard (show/hide)
+type=customcommand
+
+[showdesktop]
+alignment=Right
+type=showdesktop
+PANELCONF
+
+# PCManFM-qt desktop: wallpaper, clean desktop (no untrusted .desktop badges)
+cp /usr/share/pcmanfm-qt/lxqt/settings.conf /home/tablet/.config/pcmanfm-qt/lxqt/settings.conf
+sed -i -e 's|^DesktopShortcuts=.*|DesktopShortcuts=|' \
+       -e 's|^Wallpaper=.*|Wallpaper=/usr/share/lxqt/wallpapers/waves-logo.png|' \
+       -e 's|^WallpaperMode=.*|WallpaperMode=zoom|' \
+       -e 's|^IconThemeName=.*|IconThemeName=Adwaita|' \
+       -e 's|^FallbackIconThemeName=.*|FallbackIconThemeName=hicolor|' \
+       -e 's|^Terminal=.*|Terminal=qterminal|' \
+       /home/tablet/.config/pcmanfm-qt/lxqt/settings.conf
+
+# On-Screen Keyboard launcher in the LXQt menu (system-wide, no desktop icon)
+mkdir -p /usr/share/applications
+cat > /usr/share/applications/t810-keyboard.desktop <<'KBD'
 [Desktop Entry]
 Type=Application
 Name=On-Screen Keyboard
+Comment=Show or hide the virtual keyboard
 Exec=sm-t810-power keyboard toggle
 Icon=input-keyboard
 Terminal=false
+Categories=Utility;Accessibility;
 KBD
-cp /home/tablet/Desktop/keyboard.desktop /home/tablet/.local/share/applications/t810-keyboard.desktop
-chmod 755 /home/tablet/Desktop/keyboard.desktop
+chmod 644 /usr/share/applications/t810-keyboard.desktop
+rm -f /home/tablet/Desktop/keyboard.desktop /home/tablet/.local/share/applications/t810-keyboard.desktop
+touch /home/tablet/.config/labwc/.t810_lxqt_v2
 chown -R tablet:tablet /home/tablet/.config /home/tablet/Desktop /home/tablet/.local
 
 if [ -d "/lib/modules/${KERNEL_RELEASE}" ]; then

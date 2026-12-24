@@ -527,11 +527,13 @@ WantedBy=multi-user.target
 MARK_EOF
 
 # 10. greetd auto-login into LXQt on labwc (Wayland) + autostart
-mkdir -p /newroot/usr/local/bin /newroot/etc/greetd
+mkdir -p /newroot/usr/local/bin /newroot/etc/greetd /newroot/usr/share/applications
 cat > /newroot/usr/local/bin/t810-lxqt-wayland <<'LXQT_WRAPPER_EOF'
 #!/bin/sh
 export XDG_SESSION_TYPE=wayland
-export XDG_CURRENT_DESKTOP=LXQt
+export XDG_CURRENT_DESKTOP=LXQt:labwc
+export XDG_SESSION_DESKTOP=LXQt
+export XDG_MENU_PREFIX=lxqt-
 export QT_QPA_PLATFORM=wayland
 export MOZ_ENABLE_WAYLAND=1
 export GDK_BACKEND=wayland
@@ -551,24 +553,124 @@ user = "tablet"
 GREETD_EOF
 : > /newroot/etc/t810-lxqt-ready
 
-if [ -d /newroot/home/tablet ]; then
-    mkdir -p /newroot/home/tablet/.config/labwc /newroot/home/tablet/Desktop /newroot/home/tablet/.local/share/applications
-    cat > /newroot/home/tablet/.config/labwc/autostart <<'AUTO_EOF'
-wlr-randr --output DSI-1 --scale 1.5 &
-lxqt-panel &
-pcmanfm-qt --desktop &
-AUTO_EOF
-    touch /newroot/home/tablet/.config/labwc/.t810_lxqt_v1
-    cat > /newroot/home/tablet/Desktop/keyboard.desktop <<'KBD_EOF'
+# System-wide On-Screen Keyboard launcher for the LXQt applications menu
+cat > /newroot/usr/share/applications/t810-keyboard.desktop <<'KBD_EOF'
 [Desktop Entry]
 Type=Application
 Name=On-Screen Keyboard
+Comment=Show or hide the virtual keyboard
 Exec=sm-t810-power keyboard toggle
 Icon=input-keyboard
 Terminal=false
+Categories=Utility;Accessibility;
 KBD_EOF
-    cp -f /newroot/home/tablet/Desktop/keyboard.desktop /newroot/home/tablet/.local/share/applications/t810-keyboard.desktop
-    chmod 755 /newroot/home/tablet/Desktop/keyboard.desktop
+chmod 644 /newroot/usr/share/applications/t810-keyboard.desktop
+
+if [ -d /newroot/home/tablet ]; then
+    mkdir -p /newroot/home/tablet/.config/labwc \
+             /newroot/home/tablet/.config/lxqt \
+             /newroot/home/tablet/.config/pcmanfm-qt/lxqt \
+             /newroot/home/tablet/Desktop /newroot/home/tablet/.local/share/applications
+    cat > /newroot/home/tablet/.config/labwc/autostart <<'AUTO_EOF'
+wlr-randr --output DSI-1 --scale 1.5
+lxqt-policykit-agent &
+lxqt-panel &
+pcmanfm-qt --desktop --profile lxqt &
+AUTO_EOF
+    # Clean stale untrusted desktop launchers from earlier images
+    rm -f /newroot/home/tablet/Desktop/keyboard.desktop \
+          /newroot/home/tablet/Desktop/computer.desktop \
+          /newroot/home/tablet/Desktop/network.desktop \
+          /newroot/home/tablet/Desktop/user-home.desktop \
+          /newroot/home/tablet/Desktop/trash-can.desktop \
+          /newroot/home/tablet/.local/share/applications/t810-keyboard.desktop
+
+    if [ ! -e /newroot/home/tablet/.config/labwc/.t810_lxqt_v2 ]; then
+        cat > /newroot/home/tablet/.config/lxqt/lxqt.conf <<'LXQTCONF_EOF'
+[General]
+__userfile__=true
+theme=frost
+icon_theme=Adwaita
+LXQTCONF_EOF
+        cat > /newroot/home/tablet/.config/lxqt/panel.conf <<'PANELCONF_EOF'
+[General]
+__userfile__=true
+panels=panel1
+preferred_backend=LXQt:wlroots
+
+[panel1]
+alignment=-1
+animation-duration=0
+background-image=
+desktop=0
+hidable=false
+hide-on-overlap=false
+iconSize=32
+lineCount=1
+lockPanel=false
+opacity=100
+panelSize=48
+plugins=mainmenu,taskbar,statusnotifier,volume,worldclock,keyboard,showdesktop
+position=Bottom
+reserve-space=true
+show-delay=0
+visible-margin=false
+width=100
+width-percent=true
+
+[mainmenu]
+alignment=Left
+type=mainmenu
+
+[taskbar]
+alignment=Left
+buttonWidth=220
+closeOnMiddleClick=true
+groupingEnabled=false
+type=taskbar
+
+[statusnotifier]
+alignment=Right
+type=statusnotifier
+
+[volume]
+alignment=Right
+device=0
+type=volume
+
+[worldclock]
+alignment=Right
+type=worldclock
+
+[keyboard]
+alignment=Right
+command=printf Keyboard
+icon=input-keyboard
+maxWidth=200
+repeat=false
+runWithBash=true
+click=sm-t810-power keyboard toggle
+text=Keyboard
+tooltip=On-Screen Keyboard (show/hide)
+type=customcommand
+
+[showdesktop]
+alignment=Right
+type=showdesktop
+PANELCONF_EOF
+        if [ -f /newroot/usr/share/pcmanfm-qt/lxqt/settings.conf ]; then
+            cp /newroot/usr/share/pcmanfm-qt/lxqt/settings.conf \
+               /newroot/home/tablet/.config/pcmanfm-qt/lxqt/settings.conf
+            sed -i -e 's|^DesktopShortcuts=.*|DesktopShortcuts=|' \
+                   -e 's|^Wallpaper=.*|Wallpaper=/usr/share/lxqt/wallpapers/waves-logo.png|' \
+                   -e 's|^WallpaperMode=.*|WallpaperMode=zoom|' \
+                   -e 's|^IconThemeName=.*|IconThemeName=Adwaita|' \
+                   -e 's|^FallbackIconThemeName=.*|FallbackIconThemeName=hicolor|' \
+                   -e 's|^Terminal=.*|Terminal=qterminal|' \
+                   /newroot/home/tablet/.config/pcmanfm-qt/lxqt/settings.conf
+        fi
+        touch /newroot/home/tablet/.config/labwc/.t810_lxqt_v2
+    fi
     chown -R 1000:1000 /newroot/home/tablet/.config /newroot/home/tablet/Desktop /newroot/home/tablet/.local
 fi
 
