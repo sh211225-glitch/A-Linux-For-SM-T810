@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <touch deviceName="Synaptics s5807" mapToOutput="DSI-1" />
+</labwc_config>

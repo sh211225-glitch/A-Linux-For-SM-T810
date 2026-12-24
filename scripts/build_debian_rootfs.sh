@@ -207,6 +207,11 @@ mkdir -p "$MNT/usr/share/alsa/ucm2/conf.d/wm1814"
 cp -f "$SCRIPT_DIR/../initramfs/ucm2/wm1814/"* "$MNT/usr/share/alsa/ucm2/conf.d/wm1814/"
 chmod 644 "$MNT/usr/share/alsa/ucm2/conf.d/wm1814/"*
 
+# Auto-rotate with the LSM6DS3 accelerometer (wlr-randr) + touch mapping
+install -m 755 "$SCRIPT_DIR/t810-autorotate" "$MNT/usr/local/bin/t810-autorotate"
+install -m 644 "$SCRIPT_DIR/t810-autorotate.service" "$MNT/etc/systemd/system/t810-autorotate.service"
+install -m 644 "$SCRIPT_DIR/labwc-rc.xml" "$MNT/home/tablet/.config/labwc/rc.xml"
+
 # Power/thermal/brightness/audio/keyboard helper + daemon
 install -m 755 "$SCRIPT_DIR/sm-t810-power" "$MNT/usr/local/bin/sm-t810-power"
 cat > "$MNT/etc/systemd/system/sm-t810-power.service" <<'EOF'
@@ -354,7 +359,7 @@ if [ -d "/lib/modules/${KERNEL_RELEASE}" ]; then
     depmod -a "${KERNEL_RELEASE}" || true
 fi
 
-systemctl enable ssh NetworkManager bluetooth earlyoom zramswap seatd greetd t810-kboot-mark t810-usb-rndis sm-t810-power
+systemctl enable ssh NetworkManager bluetooth earlyoom zramswap seatd greetd t810-kboot-mark t810-usb-rndis sm-t810-power t810-autorotate
 systemctl mask suspend.target sleep.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target getty@tty1.service
 CHROOT_EOF
 

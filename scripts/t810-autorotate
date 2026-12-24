@@ -1,0 +1,76 @@
+#!/bin/sh
+# t810-autorotate: rotate DSI-1 with the LSM6DS3 accelerometer.
+# Runs as root; calls wlr-randr as tablet inside its Wayland session.
+
+DEV=/sys/bus/iio/devices/iio:device3
+OUT=DSI-1
+RUNTIME=/run/user/1000
+DISPLAY_SOCK=$RUNTIME/wayland-0
+TH=4000          # raw threshold (~0.24 g)
+WAIT=0.35
+
+# Orientation to Wayland transform table.
+# Swap ROT_X_NEG and ROT_X_POS if the screen turns the wrong way.
+ROT_Y_POS=normal   # landscape normal, gravity on -Y axis
+ROT_Y_NEG=180      # upside down
+ROT_X_NEG=90       # rotated one way
+ROT_X_POS=270      # rotated the other way
+
+randr() {
+    runuser -u tablet -- env XDG_RUNTIME_DIR=$RUNTIME WAYLAND_DISPLAY=wayland-0 \
+        wlr-randr --output $OUT --transform "$1" >/dev/null 2>&1
+}
+
+read_axis() {
+    cat "$DEV/in_accel_$1_raw" 2>/dev/null || echo 0
+}
+
+# Wait for the compositor
+while [ ! -S "$DISPLAY_SOCK" ]; do
+    sleep 1
+done
+sleep 2
+
+current=""
+
+while :; do
+    x=$(read_axis x)
+    y=$(read_axis y)
+    [ -z "$x" ] && x=0
+    [ -z "$y" ] && y=0
+    ax=$x; [ "$ax" -lt 0 ] && ax=$((-ax))
+    ay=$y; [ "$ay" -lt 0 ] && ay=$((-ay))
+
+    if [ "$ax" -gt "$ay" ]; then
+        if [ "$ax" -lt "$TH" ]; then
+            sleep 0.2; continue
+        fi
+        if [ "$x" -lt 0 ]; then next=$ROT_X_NEG; else next=$ROT_X_POS; fi
+    else
+        if [ "$ay" -lt "$TH" ]; then
+            sleep 0.2; continue
+        fi
+        if [ "$y" -lt 0 ]; then next=$ROT_Y_POS; else next=$ROT_Y_NEG; fi
+    fi
+
+    if [ "$next" != "$current" ]; then
+        sleep "$WAIT"
+        # re-check stability
+        x2=$(read_axis x); y2=$(read_axis y)
+        ax2=$x2; [ "$ax2" -lt 0 ] && ax2=$((-ax2))
+        ay2=$y2; [ "$ay2" -lt 0 ] && ay2=$((-ay2))
+        if [ "$ax2" -gt "$ay2" ] && [ "$ax2" -ge "$TH" ]; then
+            if [ "$x2" -lt 0 ]; then stable=$ROT_X_NEG; else stable=$ROT_X_POS; fi
+        elif [ "$ay2" -gt "$ax2" ] && [ "$ay2" -ge "$TH" ]; then
+            if [ "$y2" -lt 0 ]; then stable=$ROT_Y_POS; else stable=$ROT_Y_NEG; fi
+        else
+            sleep 0.2; continue
+        fi
+        if [ "$stable" = "$next" ]; then
+            current=$next
+            randr "$current"
+            logger -t t810-autorotate "orientation -> transform $current (x=$x2 y=$y2)"
+        fi
+    fi
+    sleep 0.4
+done

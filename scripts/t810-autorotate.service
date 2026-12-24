@@ -1,0 +1,13 @@
+[Unit]
+Description=SM-T810 auto-rotate (accelerometer -> wlr-randr)
+After=greetd.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/t810-autorotate
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
