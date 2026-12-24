@@ -103,6 +103,36 @@ jobs:
           ./scripts/config --enable CONFIG_USB_CONFIGFS
           ./scripts/config --enable CONFIG_USB_CONFIGFS_RNDIS
           ./scripts/config --enable CONFIG_USB_CONFIGFS_ECM
+          # USB OTG host + all common USB host class drivers built in
+          ./scripts/config --enable CONFIG_USB_DWC3_DUAL_ROLE
+          ./scripts/config --disable CONFIG_USB_DWC3_GADGET
+          ./scripts/config --enable CONFIG_USB_XHCI_HCD
+          ./scripts/config --enable CONFIG_USB_XHCI_PLATFORM
+          ./scripts/config --enable CONFIG_SCSI
+          ./scripts/config --enable CONFIG_BLK_DEV_SD
+          ./scripts/config --enable CONFIG_USB_STORAGE
+          ./scripts/config --enable CONFIG_USB_UAS
+          ./scripts/config --enable CONFIG_NTFS3_FS
+          ./scripts/config --enable CONFIG_HID_MULTITOUCH
+          ./scripts/config --enable CONFIG_HID_LOGITECH
+          ./scripts/config --enable CONFIG_HID_LOGITECH_DJ
+          ./scripts/config --enable CONFIG_HID_LOGITECH_HIDPP
+          ./scripts/config --enable CONFIG_HID_APPLE
+          ./scripts/config --enable CONFIG_USB_USBNET
+          ./scripts/config --enable CONFIG_USB_NET_CDCETHER
+          ./scripts/config --enable CONFIG_USB_NET_CDC_NCM
+          ./scripts/config --enable CONFIG_USB_NET_RNDIS_HOST
+          ./scripts/config --enable CONFIG_USB_NET_AX88179_178A
+          ./scripts/config --enable CONFIG_USB_RTL8152
+          ./scripts/config --enable CONFIG_SND_USB_AUDIO
+          ./scripts/config --enable CONFIG_USB_ACM
+          ./scripts/config --enable CONFIG_USB_SERIAL
+          ./scripts/config --enable CONFIG_USB_SERIAL_FTDI_SIO
+          ./scripts/config --enable CONFIG_USB_SERIAL_CP210X
+          ./scripts/config --enable CONFIG_USB_SERIAL_CH341
+          ./scripts/config --enable CONFIG_USB_SERIAL_PL2303
+          ./scripts/config --enable CONFIG_MEDIA_USB_SUPPORT
+          ./scripts/config --enable CONFIG_USB_VIDEO_CLASS
           ./scripts/config --disable CONFIG_RANDOMIZE_BASE
           ./scripts/config --enable CONFIG_DEBUG_INFO_NONE
           ./scripts/config --set-str CONFIG_LOCALVERSION "-t810"

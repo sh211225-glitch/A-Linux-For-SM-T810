@@ -27,7 +27,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,labwc,lxqt-session,lxqt-panel,lxqt-config,lxqt-runner,lxqt-policykit,lxqt-qtplugin,lxqt-sudo,lxqt-themes,lxqt-system-theme,lxqt-menu-data,pcmanfm-qt,qterminal,featherpad,pavucontrol-qt,qt6-wayland,qt6-svg-plugins,adwaita-icon-theme-legacy,waybar,foot,fuzzel,wvkbd,wlr-randr,wl-clipboard,stress-ng,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,alsa-ucm-conf,brightnessctl"
+PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,labwc,lxqt-session,lxqt-panel,lxqt-config,lxqt-runner,lxqt-policykit,lxqt-qtplugin,lxqt-sudo,lxqt-themes,lxqt-system-theme,lxqt-menu-data,pcmanfm-qt,qterminal,featherpad,pavucontrol-qt,qt6-wayland,qt6-svg-plugins,adwaita-icon-theme-legacy,waybar,foot,fuzzel,wvkbd,wlr-randr,wl-clipboard,stress-ng,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,alsa-ucm-conf,brightnessctl,nm-tray,blueman,python3,python3-evdev"
 
 echo ">>> Running mmdebstrap for Debian 13 (Trixie) arm64"
 mmdebstrap --arch=arm64 --variant=minbase \
@@ -211,6 +211,8 @@ chmod 644 "$MNT/usr/share/alsa/ucm2/conf.d/wm1814/"*
 install -m 755 "$SCRIPT_DIR/t810-autorotate" "$MNT/usr/local/bin/t810-autorotate"
 install -m 644 "$SCRIPT_DIR/t810-autorotate.service" "$MNT/etc/systemd/system/t810-autorotate.service"
 install -m 644 "$SCRIPT_DIR/labwc-rc.xml" "$MNT/home/tablet/.config/labwc/rc.xml"
+install -m 755 "$SCRIPT_DIR/t810-touch-mouse" "$MNT/usr/local/bin/t810-touch-mouse"
+install -m 644 "$SCRIPT_DIR/t810-touch-mouse.service" "$MNT/etc/systemd/system/t810-touch-mouse.service"
 
 # Power/thermal/brightness/audio/keyboard helper + daemon
 install -m 755 "$SCRIPT_DIR/sm-t810-power" "$MNT/usr/local/bin/sm-t810-power"
@@ -251,6 +253,8 @@ cat > /home/tablet/.config/labwc/autostart <<'AUTOSTART'
 wlr-randr --output DSI-1 --scale 1.5
 lxqt-policykit-agent &
 lxqt-panel &
+sh -c 'sleep 2; exec nm-tray' &
+sh -c 'sleep 2; exec blueman-applet' &
 pcmanfm-qt --desktop --profile lxqt &
 AUTOSTART
 
@@ -359,7 +363,7 @@ if [ -d "/lib/modules/${KERNEL_RELEASE}" ]; then
     depmod -a "${KERNEL_RELEASE}" || true
 fi
 
-systemctl enable ssh NetworkManager bluetooth earlyoom zramswap seatd greetd t810-kboot-mark t810-usb-rndis sm-t810-power t810-autorotate
+systemctl enable ssh NetworkManager bluetooth earlyoom zramswap seatd greetd t810-kboot-mark t810-usb-rndis sm-t810-power t810-autorotate t810-touch-mouse
 systemctl mask suspend.target sleep.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target getty@tty1.service
 CHROOT_EOF
 

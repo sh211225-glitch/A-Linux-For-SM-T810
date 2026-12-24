@@ -1,4 +1,10 @@
 <?xml version="1.0"?>
 <labwc_config>
   <touch deviceName="Synaptics s5807" mapToOutput="DSI-1" />
+  <libinput>
+    <device category="t810-touch-mouse">
+      <accelProfile>flat</accelProfile>
+      <pointerSpeed>0</pointerSpeed>
+    </device>
+  </libinput>
 </labwc_config>

@@ -575,6 +575,8 @@ if [ -d /newroot/home/tablet ]; then
 wlr-randr --output DSI-1 --scale 1.5
 lxqt-policykit-agent &
 lxqt-panel &
+sh -c 'sleep 2; exec nm-tray' &
+sh -c 'sleep 2; exec blueman-applet' &
 pcmanfm-qt --desktop --profile lxqt &
 AUTO_EOF
     # Clean stale untrusted desktop launchers from earlier images

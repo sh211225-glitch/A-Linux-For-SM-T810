@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""SM-T810 touch gestures: touchscreen -> virtual pointer.
+
+- single tap: left click
+- double tap: two quick left clicks (clients see a double click)
+- long press (0.6 s without moving): right click
+- drag: left button held while the finger moves
+- touch coordinates follow the current output transform from t810-autorotate
+"""
+import os
+import select
+import signal
+import sys
+import time
+
+from evdev import InputDevice, UInput, ecodes as e
+
+TOUCH_PATH = os.environ.get("T810_TOUCH_DEV", "/dev/input/event0")
+STATE_FILE = os.environ.get("T810_TRANSFORM_FILE", "/run/t810-autorotate/transform")
+LONG_PRESS = 0.60
+MOVE_THRESHOLD = 18.0
+SCREEN_W = 2048
+SCREEN_H = 1536
+SCALE = 1.5
+running = True
+
+
+def log(msg):
+    print("t810-touch-mouse: %s" % msg, file=sys.stderr, flush=True)
+
+
+def read_transform():
+    try:
+        with open(STATE_FILE) as f:
+            t = f.read().strip()
+        if t in ("normal", "90", "180", "270"):
+            return t
+    except OSError:
+        pass
+    return "normal"
+
+
+def map_touch(u, v, xmax, ymax, transform):
+    xn = min(1.0, max(0.0, u / float(xmax)))
+    yn = min(1.0, max(0.0, v / float(ymax)))
+    if transform == "90":
+        x, y = 1.0 - yn, xn
+        w, h = int(SCREEN_H / SCALE), int(SCREEN_W / SCALE)
+    elif transform == "180":
+        x, y = 1.0 - xn, 1.0 - yn
+        w, h = int(SCREEN_W / SCALE), int(SCREEN_H / SCALE)
+    elif transform == "270":
+        x, y = yn, 1.0 - xn
+        w, h = int(SCREEN_H / SCALE), int(SCREEN_W / SCALE)
+    else:
+        x, y = xn, yn
+        w, h = int(SCREEN_W / SCALE), int(SCREEN_H / SCALE)
+    return x * w, y * h
+
+
+class Pointer:
+    def __init__(self):
+        self.ui = UInput(
+            {e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT], e.EV_REL: [e.REL_X, e.REL_Y]},
+            name="t810-touch-mouse",
+            bustype=e.BUS_USB,
+            vendor=0x1209,
+            product=0x8101,
+            version=1,
+        )
+        self.x = 0.0
+        self.y = 0.0
+        self.reset()
+
+    def reset(self):
+        for _ in range(2):
+            self.ui.write(e.EV_REL, e.REL_X, -3000)
+            self.ui.write(e.EV_REL, e.REL_Y, -3000)
+            self.ui.syn()
+        self.x = 0.0
+        self.y = 0.0
+
+    def warp(self, tx, ty):
+        dx = int(round(tx - self.x))
+        dy = int(round(ty - self.y))
+        if dx or dy:
+            self.ui.write(e.EV_REL, e.REL_X, dx)
+            self.ui.write(e.EV_REL, e.REL_Y, dy)
+            self.ui.syn()
+        self.x += dx
+        self.y += dy
+
+    def press(self, btn):
+        self.ui.write(e.EV_KEY, btn, 1)
+        self.ui.syn()
+
+    def release(self, btn):
+        self.ui.write(e.EV_KEY, btn, 0)
+        self.ui.syn()
+
+    def click(self, btn):
+        self.press(btn)
+        self.release(btn)
+
+    def close(self):
+        try:
+            self.ui.close()
+        except OSError:
+            pass
+
+
+def stop_handler(signum, frame):
+    global running
+    running = False
+
+
+def main():
+    signal.signal(signal.SIGTERM, stop_handler)
+    signal.signal(signal.SIGINT, stop_handler)
+
+    dev = InputDevice(TOUCH_PATH)
+    if dev.name != "Synaptics s5807":
+        log("warning: unexpected touch device name %r" % dev.name)
+    try:
+        xmax = dev.absinfo(e.ABS_X).max or 2047
+        ymax = dev.absinfo(e.ABS_Y).max or 1535
+    except Exception:
+        xmax, ymax = 2047, 1535
+
+    pointer = Pointer()
+    dev.grab()
+    log("started on %s (xmax=%d ymax=%d)" % (TOUCH_PATH, xmax, ymax))
+
+    slots = {}
+    cur_slot = 0
+    single = [0, 0]
+    btn_touch = 0
+    active = False
+    state = "idle"
+    down_u = down_v = 0
+    deadline = 0.0
+    left_down = False
+
+    def apply_state(now):
+        nonlocal active, state, down_u, down_v, deadline, left_down
+        u = v = None
+        if slots:
+            for data in slots.values():
+                if data[0] >= 0:
+                    u, v = data[1], data[2]
+                    break
+        if u is None and btn_touch:
+            u, v = single[0], single[1]
+        is_down = u is not None
+
+        if is_down and not active:
+            active = True
+            down_u, down_v = u, v
+            transform = read_transform()
+            tx, ty = map_touch(u, v, xmax, ymax, transform)
+            pointer.reset()
+            pointer.warp(tx, ty)
+            state = "down"
+            deadline = now + LONG_PRESS
+            left_down = False
+        elif is_down and active:
+            if state == "down":
+                if (abs(u - down_u) + abs(v - down_v)) > MOVE_THRESHOLD:
+                    pointer.press(e.BTN_LEFT)
+                    left_down = True
+                    state = "drag"
+                    deadline = 0.0
+                    tx, ty = map_touch(u, v, xmax, ymax, read_transform())
+                    pointer.warp(tx, ty)
+            elif state == "drag":
+                tx, ty = map_touch(u, v, xmax, ymax, read_transform())
+                pointer.warp(tx, ty)
+        elif not is_down and active:
+            active = False
+            if state == "down":
+                pointer.click(e.BTN_LEFT)
+            elif state == "drag":
+                if left_down:
+                    pointer.release(e.BTN_LEFT)
+                    left_down = False
+            state = "idle"
+            deadline = 0.0
+
+    try:
+        while running:
+            timeout = None
+            if state == "down" and deadline:
+                timeout = max(0.0, deadline - time.time())
+            r, _, _ = select.select([dev], [], [], timeout)
+            now = time.time()
+            if r:
+                for ev in dev.read():
+                    if ev.type == e.EV_ABS:
+                        if ev.code == e.ABS_MT_SLOT:
+                            cur_slot = ev.value
+                        elif ev.code == e.ABS_MT_TRACKING_ID:
+                            if ev.value >= 0:
+                                data = slots.get(cur_slot, [ev.value, single[0], single[1]])
+                                data[0] = ev.value
+                                slots[cur_slot] = data
+                            else:
+                                slots.pop(cur_slot, None)
+                        elif ev.code == e.ABS_MT_POSITION_X:
+                            slots.setdefault(cur_slot, [0, 0, 0])[1] = ev.value
+                        elif ev.code == e.ABS_MT_POSITION_Y:
+                            slots.setdefault(cur_slot, [0, 0, 0])[2] = ev.value
+                        elif ev.code == e.ABS_X:
+                            single[0] = ev.value
+                        elif ev.code == e.ABS_Y:
+                            single[1] = ev.value
+                    elif ev.type == e.EV_KEY and ev.code == e.BTN_TOUCH:
+                        btn_touch = ev.value
+                        if ev.value == 0:
+                            slots.clear()
+                    elif ev.type == e.EV_SYN and ev.code == e.SYN_REPORT:
+                        apply_state(time.time())
+            if state == "down" and deadline and time.time() >= deadline:
+                pointer.click(e.BTN_RIGHT)
+                state = "long"
+                deadline = 0.0
+    finally:
+        try:
+            dev.ungrab()
+        except OSError:
+            pass
+        pointer.close()
+        log("stopped")
+
+
+if __name__ == "__main__":
+    main()

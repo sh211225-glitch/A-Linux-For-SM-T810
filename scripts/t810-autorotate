@@ -6,6 +6,8 @@ DEV=/sys/bus/iio/devices/iio:device3
 OUT=DSI-1
 RUNTIME=/run/user/1000
 DISPLAY_SOCK=$RUNTIME/wayland-0
+STATE_DIR=/run/t810-autorotate
+STATE_FILE=$STATE_DIR/transform
 TH=4000          # raw threshold (~0.24 g)
 WAIT=0.35
 
@@ -17,13 +19,18 @@ ROT_X_NEG=90       # rotated one way
 ROT_X_POS=270      # rotated the other way
 
 randr() {
-    runuser -u tablet -- env XDG_RUNTIME_DIR=$RUNTIME WAYLAND_DISPLAY=wayland-0 \
-        wlr-randr --output $OUT --transform "$1" >/dev/null 2>&1
+    if runuser -u tablet -- env XDG_RUNTIME_DIR=$RUNTIME WAYLAND_DISPLAY=wayland-0 \
+        wlr-randr --output $OUT --transform "$1" >/dev/null 2>&1; then
+        echo "$1" > "$STATE_FILE" 2>/dev/null || true
+    fi
 }
 
 read_axis() {
     cat "$DEV/in_accel_$1_raw" 2>/dev/null || echo 0
 }
+
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+echo normal > "$STATE_FILE" 2>/dev/null || true
 
 # Wait for the compositor
 while [ ! -S "$DISPLAY_SOCK" ]; do

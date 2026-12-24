@@ -1,0 +1,13 @@
+[Unit]
+Description=SM-T810 touch gestures (tap, double tap, long-press right click)
+After=systemd-udev-settle.service local-fs.target
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/t810-touch-mouse
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
