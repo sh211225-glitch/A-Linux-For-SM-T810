@@ -86,6 +86,13 @@ jobs:
           mkdir -p "$OUT"
           cd work/linux
           cp "$GITHUB_WORKSPACE/work/bnuuyloader-t810/t810/kernel/config/.config" .config
+          # Audio: MFD_WM8998 is bool and depends on MFD_ARIZONA, so MFD_ARIZONA
+          # must be built-in for the WM1814/WM8998 codec and gts210 machine driver.
+          ./scripts/config --enable CONFIG_MFD_ARIZONA
+          ./scripts/config --enable CONFIG_MFD_WM8998
+          ./scripts/config --module CONFIG_SND_SOC_WM8998
+          ./scripts/config --module CONFIG_SND_SOC_ARIZONA
+          ./scripts/config --module CONFIG_SND_SOC_SAMSUNG_GTS210_WM1814
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "$GITHUB_WORKSPACE/work/initramfs-root $GITHUB_WORKSPACE/work/bnuuyloader-t810/t810/kernel/config/initramfs-extra.list"
           ./scripts/config --set-str CONFIG_EXTRA_FIRMWARE ""
           ./scripts/config --enable CONFIG_DRM_PANEL_SAMSUNG_ANA38401_TABS2

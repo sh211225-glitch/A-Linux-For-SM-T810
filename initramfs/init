@@ -148,11 +148,11 @@ done
 # 2. Unpack matching kernel modules once (for CONFIG_LOCALVERSION="-t810")
 KREL="$(uname -r 2>/dev/null || true)"
 MOD_TGZ="$LINUX_DIR/modules.tar.gz"
-if [ -n "$KREL" ] && [ -f "$MOD_TGZ" ] && [ ! -f "/newroot/lib/modules/$KREL/.t810_v4" ]; then
+if [ -n "$KREL" ] && [ -f "$MOD_TGZ" ] && [ ! -f "/newroot/lib/modules/$KREL/.t810_v5" ]; then
     log "unpacking modules.tar.gz for $KREL"
     if tar -xzf "$MOD_TGZ" -C /newroot; then
         mkdir -p "/newroot/lib/modules/$KREL"
-        touch "/newroot/lib/modules/$KREL/.t810_v4"
+        touch "/newroot/lib/modules/$KREL/.t810_v5"
         log "modules unpacked for $KREL"
     else
         log "WARNING: tar failed unpacking $MOD_TGZ"
