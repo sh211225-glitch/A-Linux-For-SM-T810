@@ -86,6 +86,11 @@ jobs:
           ./scripts/config --module CONFIG_SND_SOC_WM8998
           ./scripts/config --module CONFIG_SND_SOC_ARIZONA
           ./scripts/config --module CONFIG_SND_SOC_SAMSUNG_GTS210_WM1814
+          # PMIC: Linux 6.17+/7.x split MFD_SEC_CORE into MFD_SEC_I2C
+          ./scripts/config --enable CONFIG_MFD_SEC_I2C
+          ./scripts/config --enable CONFIG_REGULATOR_S2MPS11
+          ./scripts/config --enable CONFIG_COMMON_CLK_S2MPS11
+          ./scripts/config --enable CONFIG_RTC_DRV_S5M
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "$GITHUB_WORKSPACE/work/initramfs-root $GITHUB_WORKSPACE/work/bnuuyloader-t810/t810/kernel/config/initramfs-extra.list"
           ./scripts/config --set-str CONFIG_EXTRA_FIRMWARE ""
           ./scripts/config --enable CONFIG_DRM_PANEL_SAMSUNG_ANA38401_TABS2
@@ -130,6 +135,7 @@ jobs:
           ./scripts/config --set-str CONFIG_LOCALVERSION "-t810"
           ./scripts/config --disable CONFIG_LOCALVERSION_AUTO
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          grep -E '^CONFIG_(MFD_SEC_I2C|MFD_SEC_CORE|REGULATOR_S2MPS11|COMMON_CLK_S2MPS11|RTC_DRV_S5M|DRM_PANEL_SAMSUNG_ANA38401_TABS2|DRM_PANFROST|SND_SOC_SAMSUNG_GTS210_WM1814)=' .config
           make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image modules exynos/exynos5433-gts210wifi.dtb
           KREL="$(make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease)"
           echo "$KREL" > "$OUT/kernel.release"

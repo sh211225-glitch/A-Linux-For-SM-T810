@@ -3,6 +3,7 @@ backups/
 firmware/
 repos/
 out-ci/
+work/
 *.bin
 *.img
 *.param
