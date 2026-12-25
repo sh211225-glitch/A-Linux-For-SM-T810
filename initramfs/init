@@ -733,7 +733,18 @@ type=statusnotifier
 
 [backlight]
 alignment=Right
-type=backlight
+click=/usr/local/bin/t810-brightness cycle
+command=/usr/local/bin/t810-brightness show
+icon=display-brightness-symbolic
+maxWidth=120
+repeat=true
+repeatTimer=2
+runWithBash=false
+text=%1
+tooltip=Parlaklik (Tikla: 20/45/70/100%, Tekerlek: +/-10%)
+type=customcommand
+wheelDown=/usr/local/bin/t810-brightness step -10
+wheelUp=/usr/local/bin/t810-brightness step +10
 
 [volume]
 alignment=Right

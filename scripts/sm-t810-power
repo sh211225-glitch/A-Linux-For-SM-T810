@@ -3,7 +3,7 @@
 # on-screen keyboard helper.
 #
 # Profiles:
-#   AC       : A53 1.2 GHz, A57 1.5 GHz, G3D 700 MHz
+#   AC       : A53 1.3 GHz, A57 1.9 GHz, G3D 700 MHz
 #   battery  : A53 1.0 GHz, A57 1.2 GHz, G3D 420 MHz
 # Thermal guard (max of atlas0/atlas1/apollo TMU zones):
 #   >= 75 C  : cap at battery limits (hysteresis 3 C)
@@ -181,7 +181,7 @@ apply_cpufreq_policy() {
         case "$f" in ''|*[!0-9]*) continue ;; esac
         [ "$f" -gt "$maxavail" ] && maxavail="$f"
     done
-    if [ "$maxavail" -le 1200000 ]; then
+    if [ "$maxavail" -le 1350000 ]; then
         target="$a53_target"
     else
         target="$a57_target"
@@ -286,8 +286,8 @@ apply_once() {
     fi
 
     if [ "$mode" = "ac" ]; then
-        a53=1200000
-        a57=1500000
+        a53=1300000
+        a57=1900000
         gpu=700000000
     else
         a53=1000000

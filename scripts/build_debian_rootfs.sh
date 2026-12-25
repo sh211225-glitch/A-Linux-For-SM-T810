@@ -27,7 +27,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,gtkgreet,fonts-dejavu-core,labwc,lxqt-session,lxqt-panel,lxqt-config,lxqt-runner,lxqt-policykit,lxqt-qtplugin,lxqt-sudo,lxqt-themes,lxqt-system-theme,lxqt-menu-data,pcmanfm-qt,qterminal,featherpad,pavucontrol-qt,qt6-wayland,qt6-svg-plugins,adwaita-icon-theme-legacy,waybar,foot,fuzzel,wvkbd,wlr-randr,wl-clipboard,stress-ng,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,alsa-ucm-conf,brightnessctl,nm-tray,blueman,python3,python3-evdev"
+PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,keyboard-configuration,console-data,device-tree-compiler,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,gtkgreet,fonts-dejavu-core,labwc,lxqt-session,lxqt-panel,lxqt-config,lxqt-runner,lxqt-policykit,lxqt-powermanagement,liblxqt-backlight-helper,lxqt-qtplugin,lxqt-sudo,lxqt-themes,lxqt-system-theme,lxqt-menu-data,pcmanfm-qt,qterminal,featherpad,pavucontrol-qt,mpv,qt6-wayland,qt6-svg-plugins,adwaita-icon-theme-legacy,waybar,foot,fuzzel,wvkbd,wlr-randr,wl-clipboard,stress-ng,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,alsa-ucm-conf,brightnessctl,nm-tray,blueman,python3,python3-evdev,lxqt-panel-l10n,lxqt-session-l10n,lxqt-config-l10n,lxqt-runner-l10n,lxqt-powermanagement-l10n,lxqt-policykit-l10n,lxqt-sudo-l10n,pcmanfm-qt-l10n,qterminal-l10n,featherpad-l10n,pavucontrol-qt-l10n,firefox-esr-l10n-tr"
 
 echo ">>> Running mmdebstrap for Debian 13 (Trixie) arm64"
 mmdebstrap --arch=arm64 --variant=minbase \
@@ -60,6 +60,7 @@ cat > "$MNT/etc/systemd/system.conf.d/t810-watchdog.conf" <<'EOF'
 [Manager]
 RuntimeWatchdogSec=10s
 RebootWatchdogSec=30s
+DefaultTimeoutStopSec=10s
 EOF
 
 # Disable hall-sensor lid suspend & idle suspend
@@ -227,6 +228,10 @@ done
 if [ -z "$GREETER_USER" ]; then
     GREETER_USER=greeter
 fi
+cat > "$MNT/etc/greetd/environments" <<'EOF'
+/usr/local/bin/t810-lxqt-wayland
+EOF
+chmod 644 "$MNT/etc/greetd/environments"
 cat > "$MNT/etc/greetd/config.toml" <<EOF
 [terminal]
 vt = 1
@@ -321,11 +326,49 @@ install -d -m 700 -o "$GREETER_USER" -g "$GREETER_USER" /var/lib/greetd 2>/dev/n
 [ -f /etc/pam.d/login ] && sed -i 's/^\([[:space:]]*auth.*pam_securetty\.so\)/#\1/' /etc/pam.d/login || true
 
 mkdir -p /home/HknALT/.config/labwc /home/HknALT/.config/lxqt /home/HknALT/.config/pcmanfm-qt/lxqt /home/HknALT/Desktop /home/HknALT/.local/share/applications
+cat > /usr/local/bin/t810-brightness <<'EOF'
+#!/bin/sh
+BL=/sys/class/backlight/ana38401-bl
+[ -d "$BL" ] || exit 0
+read -r MAX < "$BL/max_brightness"
+read -r CUR < "$BL/brightness"
+[ "$MAX" -gt 0 ] 2>/dev/null || MAX=255
+PCT=$(( (CUR * 100 + MAX / 2) / MAX ))
+set_pct() {
+    p="$1"
+    [ "$p" -lt 10 ] && p=10
+    [ "$p" -gt 100 ] && p=100
+    echo $(( (MAX * p + 50) / 100 )) > "$BL/brightness" 2>/dev/null || true
+}
+case "${1:-show}" in
+    show) printf '%d%%\n' "$PCT" ;;
+    set) set_pct "${2:-75}" ;;
+    step) set_pct $(( PCT + ${2:-0} )) ;;
+    cycle)
+        if [ "$PCT" -lt 35 ]; then set_pct 45
+        elif [ "$PCT" -lt 60 ]; then set_pct 70
+        elif [ "$PCT" -lt 90 ]; then set_pct 100
+        else set_pct 20
+        fi
+        ;;
+esac
+EOF
+chmod 755 /usr/local/bin/t810-brightness
+
+cat > /usr/local/bin/t810-panel-run <<'EOF'
+#!/bin/sh
+while true; do
+    /usr/bin/lxqt-panel
+    sleep 1
+done
+EOF
+chmod 755 /usr/local/bin/t810-panel-run
+
 cat > /home/HknALT/.config/labwc/autostart <<'AUTOSTART'
 wlr-randr --output DSI-1 --scale 1.5
 /usr/local/bin/t810-autorotate &
 lxqt-policykit-agent &
-lxqt-panel &
+/usr/local/bin/t810-panel-run &
 pcmanfm-qt --desktop --profile lxqt &
 AUTOSTART
 
@@ -379,7 +422,18 @@ type=statusnotifier
 
 [backlight]
 alignment=Right
-type=backlight
+click=/usr/local/bin/t810-brightness cycle
+command=/usr/local/bin/t810-brightness show
+icon=display-brightness-symbolic
+maxWidth=120
+repeat=true
+repeatTimer=2
+runWithBash=false
+text=%1
+tooltip=Parlaklik (Tikla: 20/45/70/100%, Tekerlek: +/-10%)
+type=customcommand
+wheelDown=/usr/local/bin/t810-brightness step -10
+wheelUp=/usr/local/bin/t810-brightness step +10
 
 [volume]
 alignment=Right
