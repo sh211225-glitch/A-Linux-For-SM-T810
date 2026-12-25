@@ -11,8 +11,8 @@
     - **All CPU governors:** `conservative ondemand userspace powersave performance schedutil`.
     - **Thermal Profiles (`< 95 °C`):** `Serin (75/82/88)`, **`Dengeli (82/88/92)` default**, `Performans (86/91/94)` in `SM-T810 Kontrol Merkezi` & `sm-t810-power`.
     - **ZRAM/VM/eMMC tuning:** `zram0 [zstd]`, `mmcblk0 [kyber]` + `read_ahead_kb=256`, `vm.swappiness=100`, `vm.page-cluster=0`, `vm.vfs_cache_pressure=50`.
-    - **CS5032 light sensor:** loaded (`cs5032`).
-    - **Note on `s5p-mfc`:** stale `mc.ko` conflicts with built-in `CONFIG_MEDIA_CONTROLLER=y` (`mc: exports duplicate symbol __media_device_register`); fix on next kernel rebuild by removing old `mc.ko` / cleaning `/lib/modules/7.3.11-t810-dirty` before unpack.
+    - **CS5032 light sensor + MFC v8 hardware video codec:** Both loaded cleanly via `/etc/modules-load.d/t810-hw.conf` after removing stale `mc.ko` (`s5p-mfc 152e0000.codec`: decoder `/dev/video0`, encoder `/dev/video1`).
+    - **Firefox Panfrost Midgard fix + `yt-dlp`:** Disabled `gfx.webrender.compositor.force-enabled` and `allow-partial-present-buffer-age` (`max-partial-present-rects=0`) in `/etc/firefox-esr/99-t810-power.js` to eliminate Mali-T760 tile glitches (zero GPU/undervolt faults in `dmesg`); `yt-dlp` installed for `t810-yt`.
     - **Measured live results:** Idle PC-USB `+203.1 mA / +0.78 W` charging (`atlas0 49 °C`, `apollo 48 °C`, `sm5703 35.9 °C`). Under `Dengeli (82/88/92)`: 15s 4-core A57 `1.7 GHz @ 1087.5 mV` **4/4 passed (`1168 bogo ops`, `77.39 ops/s`, +16%!)**; 60s 8-core `stress-ng --verify` **8/8 passed (`5432 bogo ops`, `90.13 ops/s`, +11%!, peak `atlas0 83.0 °C` / `apollo 73.0 °C`)**. Zero `panfrost` timeouts.
   - **Linux 7.3 PMIC fix (`8df3c3c`):** Enabled `CONFIG_MFD_SEC_I2C`, `CONFIG_REGULATOR_S2MPS11`, `CONFIG_COMMON_CLK_S2MPS11`, `CONFIG_RTC_DRV_S5M` → `devices_deferred` is completely **empty**, `0 failed systemd units`.
   - **ASV Group 7 Per-Cluster Undervolt (`scripts/patch_dtb_asv7_uv.py`):**

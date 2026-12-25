@@ -267,14 +267,21 @@ install -m 755 "$SCRIPT_DIR/t810-touch-gestures" "$MNT/usr/local/bin/t810-touch-
 install -m 644 "$SCRIPT_DIR/t810-touch-gestures.service" "$MNT/etc/systemd/system/t810-touch-gestures.service"
 install -m 755 "$SCRIPT_DIR/t810-yt" "$MNT/usr/local/bin/t810-yt"
 
-mkdir -p "$MNT/etc/firefox-esr"
+mkdir -p "$MNT/etc/firefox-esr" "$MNT/etc/modules-load.d"
+cat > "$MNT/etc/modules-load.d/t810-hw.conf" <<'EOF'
+s5p-mfc
+cs5032
+EOF
 cat > "$MNT/etc/firefox-esr/99-t810-power.js" <<'EOF'
-// SM-T810 power & Panfrost GPU optimization
+// SM-T810 power & Mali-T760 (Midgard) Panfrost stability settings
 pref("media.av1.enabled", false);
 pref("media.mediasource.vp9.enabled", false);
 pref("media.webm.enabled", false);
 pref("gfx.webrender.all", true);
-pref("gfx.webrender.compositor.force-enabled", true);
+pref("gfx.webrender.compositor", false);
+pref("gfx.webrender.compositor.force-enabled", false);
+pref("gfx.webrender.allow-partial-present-buffer-age", false);
+pref("gfx.webrender.max-partial-present-rects", 0);
 pref("ui.systemUsesDarkTheme", 1);
 pref("layout.css.prefers-color-scheme.content-override", 0);
 pref("apz.gtk.kinetic_scroll.enabled", true);
