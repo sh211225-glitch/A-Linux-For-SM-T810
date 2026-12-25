@@ -289,6 +289,7 @@ install -m 755 "$SCRIPT_DIR/t810-screen-idle" "$MNT/usr/local/bin/t810-screen-id
 install -m 755 "$SCRIPT_DIR/t810-control" "$MNT/usr/local/bin/t810-control"
 cat > "$MNT/etc/sm-t810-power.conf" <<'EOF'
 PROFILE_MODE="auto"
+THERMAL_PROFILE="balanced"
 CPU_GOVERNOR="schedutil"
 AC_A53_MAX=1300000
 AC_A57_MAX=1700000
@@ -314,10 +315,21 @@ RestartSec=2
 WantedBy=multi-user.target
 EOF
 
-# zram swap for 3 GiB RAM comfort
+# zram swap (zstd) + VM & eMMC I/O tuning for 3 GiB RAM
 cat > "$MNT/etc/default/zramswap" <<'EOF'
-ALGO=lz4
+ALGO=zstd
 PERCENT=50
+EOF
+mkdir -p "$MNT/etc/sysctl.d"
+cat > "$MNT/etc/sysctl.d/99-t810-perf.conf" <<'EOF'
+vm.swappiness = 100
+vm.page-cluster = 0
+vm.vfs_cache_pressure = 50
+vm.dirty_background_ratio = 5
+vm.dirty_ratio = 15
+EOF
+cat > "$MNT/etc/udev/rules.d/60-t810-io.rules" <<'EOF'
+ACTION=="add|change", KERNEL=="mmcblk0", ATTR{queue/scheduler}="kyber", ATTR{queue/read_ahead_kb}="256"
 EOF
 
 # Configure user, locale, depmod, and services inside chroot

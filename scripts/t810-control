@@ -19,6 +19,7 @@ SCREEN_IDLE_BIN = "/usr/local/bin/t810-screen-idle"
 
 DEFAULTS = {
     "PROFILE_MODE": "auto",
+    "THERMAL_PROFILE": "balanced",
     "CPU_GOVERNOR": "schedutil",
     "AC_A53_MAX": "1300000",
     "AC_A57_MAX": "1700000",
@@ -29,6 +30,12 @@ DEFAULTS = {
     "SCREEN_OFF_SEC": "300",
     "TOUCH_MODE": "multitouch",
 }
+
+THERMAL_OPTS = [
+    ("cool", "Serin (75 / 82 / 88 °C)"),
+    ("balanced", "Dengeli (82 / 88 / 92 °C — Önerilen)"),
+    ("perf", "Performans (86 / 91 / 94 °C — <95 °C güvenli)"),
+]
 
 PROFILE_OPTS = [
     ("auto", "Otomatik (Priz / Pil)"),
@@ -198,8 +205,12 @@ class ControlWindow(Gtk.Window):
         cpu_frame.add(cpu_grid)
         body.pack_start(cpu_frame, False, False, 0)
 
+        avail_govs = set(read_text("/sys/devices/system/cpu/cpufreq/policy0/scaling_available_governors", "").split())
+        gov_opts = [o for o in GOV_OPTS if not avail_govs or o[0] in avail_govs] or GOV_OPTS
+
         self.cmb_profile = make_combo(PROFILE_OPTS, self.cfg["PROFILE_MODE"])
-        self.cmb_gov = make_combo(GOV_OPTS, self.cfg["CPU_GOVERNOR"])
+        self.cmb_thermal = make_combo(THERMAL_OPTS, self.cfg["THERMAL_PROFILE"])
+        self.cmb_gov = make_combo(gov_opts, self.cfg["CPU_GOVERNOR"])
         self.cmb_ac_a57 = make_combo(A57_OPTS, self.cfg["AC_A57_MAX"])
         self.cmb_ac_a53 = make_combo(A53_OPTS, self.cfg["AC_A53_MAX"])
         self.cmb_ac_gpu = make_combo(GPU_OPTS, self.cfg["AC_GPU_MAX"])
@@ -208,13 +219,14 @@ class ControlWindow(Gtk.Window):
         self.cmb_bat_gpu = make_combo(GPU_OPTS, self.cfg["BAT_GPU_MAX"])
 
         self._add_ctrl_row(cpu_grid, 0, "Güç Profili:", self.cmb_profile)
-        self._add_ctrl_row(cpu_grid, 1, "CPU Governor:", self.cmb_gov)
-        self._add_ctrl_row(cpu_grid, 2, "Prizde A57 Maks:", self.cmb_ac_a57)
-        self._add_ctrl_row(cpu_grid, 3, "Prizde A53 Maks:", self.cmb_ac_a53)
-        self._add_ctrl_row(cpu_grid, 4, "Prizde GPU Maks:", self.cmb_ac_gpu)
-        self._add_ctrl_row(cpu_grid, 5, "Pilde A57 Maks:", self.cmb_bat_a57)
-        self._add_ctrl_row(cpu_grid, 6, "Pilde A53 Maks:", self.cmb_bat_a53)
-        self._add_ctrl_row(cpu_grid, 7, "Pilde GPU Maks:", self.cmb_bat_gpu)
+        self._add_ctrl_row(cpu_grid, 1, "Termal Profil:", self.cmb_thermal)
+        self._add_ctrl_row(cpu_grid, 2, "CPU Governor:", self.cmb_gov)
+        self._add_ctrl_row(cpu_grid, 3, "Prizde A57 Maks:", self.cmb_ac_a57)
+        self._add_ctrl_row(cpu_grid, 4, "Prizde A53 Maks:", self.cmb_ac_a53)
+        self._add_ctrl_row(cpu_grid, 5, "Prizde GPU Maks:", self.cmb_ac_gpu)
+        self._add_ctrl_row(cpu_grid, 6, "Pilde A57 Maks:", self.cmb_bat_a57)
+        self._add_ctrl_row(cpu_grid, 7, "Pilde A53 Maks:", self.cmb_bat_a53)
+        self._add_ctrl_row(cpu_grid, 8, "Pilde GPU Maks:", self.cmb_bat_gpu)
 
         # --- Ekran & Dokunmatik ---
         disp_frame = Gtk.Frame(label="  Ekran ve Dokunmatik Ayarları  ")
@@ -334,6 +346,7 @@ class ControlWindow(Gtk.Window):
             new_cfg["BAT_GPU_MAX"],
             new_cfg["SCREEN_OFF_SEC"],
             new_cfg["TOUCH_MODE"],
+            get_combo_val(self.cmb_thermal, "balanced"),
         ]
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:

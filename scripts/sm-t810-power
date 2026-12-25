@@ -5,10 +5,10 @@
 # Profiles (defaults; overridable via /etc/sm-t810-power.conf):
 #   AC       : A53 1.3 GHz, A57 1.7 GHz, G3D 700 MHz
 #   battery  : A53 1.0 GHz, A57 1.2 GHz, G3D 420 MHz
-# Thermal guard (max of atlas0/atlas1/apollo TMU zones):
-#   >= 75 C  : cap at battery limits (hysteresis 3 C)
-#   >= 82 C  : A53 0.8 GHz, A57 1.0 GHz, G3D 266 MHz
-#   >= 88 C  : A53 0.6 GHz, A57 0.8 GHz, G3D 160 MHz
+# Thermal profiles (max of atlas0/atlas1/apollo TMU zones, always < 95 C):
+#   cool     : 75 / 82 / 88 C
+#   balanced : 82 / 88 / 92 C (default)
+#   perf     : 86 / 91 / 94 C
 set -u
 
 CONFIG_FILE="/etc/sm-t810-power.conf"
@@ -17,8 +17,9 @@ MODE_FILE="$STATE_DIR/mode"
 THERMAL_FILE="$STATE_DIR/thermal"
 LOCK_FILE="/run/sm-t810-power.lock"
 
-# Defaults (Exynos 5433 20nm sweet spot: A57 1.7 GHz on AC)
+# Defaults (Exynos 5433 20nm sweet spot: A57 1.7 GHz on AC, balanced thermal)
 PROFILE_MODE="auto"
+THERMAL_PROFILE="balanced"
 CPU_GOVERNOR="schedutil"
 AC_A53_MAX=1300000
 AC_A57_MAX=1700000
@@ -31,6 +32,7 @@ TOUCH_MODE="multitouch"
 
 load_config() {
     PROFILE_MODE="auto"
+    THERMAL_PROFILE="balanced"
     CPU_GOVERNOR="schedutil"
     AC_A53_MAX=1300000
     AC_A57_MAX=1700000
@@ -184,15 +186,20 @@ max_cpu_temp() {
 }
 
 thermal_tier_for() {
-    local temp="$1" prev="${2:-0}" tier=0
-    [ "$temp" -ge 75000 ] && tier=1
-    [ "$temp" -ge 82000 ] && tier=2
-    [ "$temp" -ge 88000 ] && tier=3
+    local temp="$1" prev="${2:-0}" tier=0 t1 t2 t3
+    case "${THERMAL_PROFILE:-balanced}" in
+        cool) t1=75000; t2=82000; t3=88000 ;;
+        perf) t1=86000; t2=91000; t3=94000 ;;
+        *)    t1=82000; t2=88000; t3=92000 ;;
+    esac
+    [ "$temp" -ge "$t1" ] && tier=1
+    [ "$temp" -ge "$t2" ] && tier=2
+    [ "$temp" -ge "$t3" ] && tier=3
     if [ "$tier" -lt "$prev" ]; then
         case "$prev" in
-            3) [ "$temp" -le 85000 ] && tier=2 || tier=3 ;;
-            2) [ "$temp" -le 79000 ] && tier=1 || tier=2 ;;
-            1) [ "$temp" -le 72000 ] && tier=0 || tier=1 ;;
+            3) [ "$temp" -le $((t3 - 3000)) ] && tier=2 || tier=3 ;;
+            2) [ "$temp" -le $((t2 - 3000)) ] && tier=1 || tier=2 ;;
+            1) [ "$temp" -le $((t1 - 3000)) ] && tier=0 || tier=1 ;;
         esac
     fi
     echo "$tier"
@@ -356,18 +363,48 @@ apply_once() {
         gpu="${BAT_GPU_MAX:-420000000}"
     fi
 
-    case "$tier" in
-        1)
+    case "${THERMAL_PROFILE:-balanced}:$tier" in
+        cool:1)
             a53="$(min_int "$a53" 1000000)"
             a57="$(min_int "$a57" 1200000)"
             gpu="$(min_int "$gpu" 420000000)"
             ;;
-        2)
+        cool:2)
             a53="$(min_int "$a53" 800000)"
             a57="$(min_int "$a57" 1000000)"
             gpu="$(min_int "$gpu" 266000000)"
             ;;
-        3)
+        cool:3)
+            a53="$(min_int "$a53" 600000)"
+            a57="$(min_int "$a57" 800000)"
+            gpu="$(min_int "$gpu" 160000000)"
+            ;;
+        perf:1)
+            a53="$(min_int "$a53" 1200000)"
+            a57="$(min_int "$a57" 1500000)"
+            gpu="$(min_int "$gpu" 600000000)"
+            ;;
+        perf:2)
+            a53="$(min_int "$a53" 1000000)"
+            a57="$(min_int "$a57" 1200000)"
+            gpu="$(min_int "$gpu" 420000000)"
+            ;;
+        perf:3)
+            a53="$(min_int "$a53" 600000)"
+            a57="$(min_int "$a57" 800000)"
+            gpu="$(min_int "$gpu" 160000000)"
+            ;;
+        *:1)
+            a53="$(min_int "$a53" 1100000)"
+            a57="$(min_int "$a57" 1400000)"
+            gpu="$(min_int "$gpu" 550000000)"
+            ;;
+        *:2)
+            a53="$(min_int "$a53" 900000)"
+            a57="$(min_int "$a57" 1100000)"
+            gpu="$(min_int "$gpu" 350000000)"
+            ;;
+        *:3)
             a53="$(min_int "$a53" 600000)"
             a57="$(min_int "$a57" 800000)"
             gpu="$(min_int "$gpu" 160000000)"
@@ -713,7 +750,7 @@ cmd_status() {
     else
         ac=no
     fi
-    echo "mode: $mode (override: $ov, AC online: $ac)"
+    echo "mode: $mode (override: $ov, thermal profile: ${THERMAL_PROFILE:-balanced}, AC online: $ac)"
     if temp="$(max_cpu_temp)"; then
         tier="$(read_uint "$THERMAL_FILE" || echo 0)"
         printf 'thermal: %.1f C (guard tier %s)\n' "$(awk -v t="$temp" 'BEGIN { print t/1000 }')" "$tier"

@@ -130,12 +130,33 @@ jobs:
           ./scripts/config --enable CONFIG_USB_SERIAL_PL2303
           ./scripts/config --enable CONFIG_MEDIA_USB_SUPPORT
           ./scripts/config --enable CONFIG_USB_VIDEO_CLASS
+          # Efficiency & power-saving drivers (from bnuuyloader config-arm64.local)
+          ./scripts/config --enable CONFIG_SUSPEND
+          ./scripts/config --enable CONFIG_HOTPLUG_CPU
+          ./scripts/config --enable CONFIG_CPU_PM
+          ./scripts/config --enable CONFIG_ARM64_EXYNOS5433_SUSPEND
+          ./scripts/config --enable CONFIG_CPU_IDLE
+          ./scripts/config --enable CONFIG_CPU_IDLE_GOV_MENU
+          ./scripts/config --enable CONFIG_ARM64_EXYNOS5433_CPUIDLE
+          ./scripts/config --enable CONFIG_ENERGY_MODEL
+          # All CPU governors for SM-T810 Kontrol Merkezi
+          ./scripts/config --enable CONFIG_CPU_FREQ_GOV_ONDEMAND
+          ./scripts/config --enable CONFIG_CPU_FREQ_GOV_CONSERVATIVE
+          ./scripts/config --enable CONFIG_CPU_FREQ_GOV_POWERSAVE
+          # Hardware MFC v8 video decoder + CS5032 light sensor + ext4 security + 32-bit compat
+          ./scripts/config --enable CONFIG_MEDIA_SUPPORT
+          ./scripts/config --enable CONFIG_VIDEO_DEV
+          ./scripts/config --enable CONFIG_V4L_MEM2MEM_DRIVERS
+          ./scripts/config --module CONFIG_VIDEO_SAMSUNG_S5P_MFC
+          ./scripts/config --module CONFIG_CS5032
+          ./scripts/config --enable CONFIG_EXT4_FS_SECURITY
+          ./scripts/config --enable CONFIG_COMPAT
           ./scripts/config --disable CONFIG_RANDOMIZE_BASE
           ./scripts/config --enable CONFIG_DEBUG_INFO_NONE
           ./scripts/config --set-str CONFIG_LOCALVERSION "-t810"
           ./scripts/config --disable CONFIG_LOCALVERSION_AUTO
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
-          grep -E '^CONFIG_(MFD_SEC_I2C|MFD_SEC_CORE|REGULATOR_S2MPS11|COMMON_CLK_S2MPS11|RTC_DRV_S5M|DRM_PANEL_SAMSUNG_ANA38401_TABS2|DRM_PANFROST|SND_SOC_SAMSUNG_GTS210_WM1814)=' .config
+          grep -E '^CONFIG_(MFD_SEC_I2C|MFD_SEC_CORE|REGULATOR_S2MPS11|COMMON_CLK_S2MPS11|RTC_DRV_S5M|DRM_PANEL_SAMSUNG_ANA38401_TABS2|DRM_PANFROST|SND_SOC_SAMSUNG_GTS210_WM1814|ARM64_EXYNOS5433_CPUIDLE|ENERGY_MODEL|VIDEO_SAMSUNG_S5P_MFC|CPU_FREQ_GOV_ONDEMAND|CS5032)=' .config
           make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image modules exynos/exynos5433-gts210wifi.dtb
           KREL="$(make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease)"
           echo "$KREL" > "$OUT/kernel.release"
