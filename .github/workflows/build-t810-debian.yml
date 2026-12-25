@@ -1,4 +1,4 @@
-name: Build SM-T810 Linux 6.12 ARM64 & Debian Rootfs
+name: Build SM-T810 Linux 7.3 ARM64 & Debian Rootfs
 
 on:
   workflow_dispatch:
@@ -34,32 +34,20 @@ jobs:
             device-tree-compiler cpio xz-utils zstd python3 git \
             mmdebstrap qemu-user-binfmt arch-test debian-archive-keyring rsync
 
-      - name: Fetch reference repos and Linux v6.12.114
+      - name: Fetch reference repos and Linux v7.3.11
         run: |
           git config --global user.name "t810-ci"
           git config --global user.email "ci@example.com"
           git clone --depth 1 https://github.com/BruninTech/omarchy-tab-s2-t810.git work/omarchy-tab-s2-t810
           git clone --depth 1 https://github.com/BruninTech/bnuuyloader-t810.git work/bnuuyloader-t810
-          git clone --depth 1 --branch v6.12.114 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git work/linux
+          git clone --depth 1 --branch v7.3.11 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git work/linux
 
       - name: Apply SM-T810 board and ARM64 patch series
         run: |
           cd work/linux
           git switch -c t810-debian-arm64
-          OMARCHY="$GITHUB_WORKSPACE/work/omarchy-tab-s2-t810/kernel/patches"
-          for s in bringup parity gps charger camera-af cpufreq power camera-mc power-gpu turbo sdcard bluetooth wifi-recovery sleep radio-fixes waydroid; do
-            dir="$OMARCHY/t810-$s"
-            if [ -d "$dir" ]; then
-              echo ">>> Applying series: t810-$s"
-              git am --3way "$dir"/*.patch
-            else
-              echo ">>> Skipping absent series: t810-$s"
-            fi
-          done
-          echo ">>> Applying bnuuyloader-t810 ARM64 patches"
-          git am --3way "$GITHUB_WORKSPACE/work/bnuuyloader-t810/t810/kernel/patches"/*.patch
-          echo ">>> Applying SM-T810 local patch series"
-          git am --3way "$GITHUB_WORKSPACE/patches"/*.patch
+          echo ">>> Applying the rebased SM-T810 7.3.11 series"
+          git apply "$GITHUB_WORKSPACE/patches/7.3/t810-linux-7.3.11-series.patch"
 
       - name: Prepare embedded ARM64 busybox initramfs
         run: |
@@ -85,7 +73,7 @@ jobs:
           chmod 755 "$GITHUB_WORKSPACE/work/initramfs-root/t810-touch-mouse"
           cp -a "$GITHUB_WORKSPACE/initramfs/ucm2" "$GITHUB_WORKSPACE/work/initramfs-root/ucm2"
 
-      - name: Configure and build Linux 6.12 ARM64 kernel
+      - name: Configure and build Linux 7.3 ARM64 kernel
         run: |
           OUT="$GITHUB_WORKSPACE/out-kernel"
           mkdir -p "$OUT"
@@ -194,7 +182,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             mmdebstrap qemu-user-binfmt arch-test debian-archive-keyring e2fsprogs zstd xz-utils \
-            gcc-aarch64-linux-gnu
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
       - name: Build Debian 13 ARM64 Wayland/Panfrost rootfs
         run: |

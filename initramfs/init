@@ -708,7 +708,7 @@ lineCount=1
 lockPanel=false
 opacity=100
 panelSize=48
-plugins=mainmenu,taskbar,statusnotifier,volume,worldclock,keyboard,showdesktop
+plugins=mainmenu,taskbar,statusnotifier,backlight,volume,worldclock,keyboard,showdesktop
 position=Bottom
 reserve-space=true
 show-delay=0
@@ -730,6 +730,10 @@ type=taskbar
 [statusnotifier]
 alignment=Right
 type=statusnotifier
+
+[backlight]
+alignment=Right
+type=backlight
 
 [volume]
 alignment=Right
@@ -768,6 +772,13 @@ PANELCONF_EOF
                    $NORMAL_HOME/.config/pcmanfm-qt/lxqt/settings.conf
         fi
         touch $NORMAL_HOME/.config/labwc/.t810_lxqt_v2
+    fi
+    # Add the LXQt backlight slider to panels made by older images
+    if [ -f "$NORMAL_HOME/.config/lxqt/panel.conf" ] && ! grep -q '^plugins=.*backlight' "$NORMAL_HOME/.config/lxqt/panel.conf"; then
+        sed -i 's/^plugins=\(.*\)statusnotifier\(.*\)$/plugins=\1statusnotifier,backlight\2/; s/^plugins=\([^,]*\)\(,\)\?$/plugins=\1,backlight\2/' "$NORMAL_HOME/.config/lxqt/panel.conf"
+        if ! grep -q '^\[backlight\]' "$NORMAL_HOME/.config/lxqt/panel.conf"; then
+            printf '\n[backlight]\nalignment=Right\ntype=backlight\n' >> "$NORMAL_HOME/.config/lxqt/panel.conf"
+        fi
     fi
     chown -R "$NORMAL_UID:$NORMAL_GID" "$NORMAL_HOME/.config" "$NORMAL_HOME/Desktop" "$NORMAL_HOME/.local"
 fi

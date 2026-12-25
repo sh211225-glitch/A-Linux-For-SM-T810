@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SM-T810 <t810@local>
+Date: Fri, 25 Dec 2026 17:20:00 +0300
+Subject: [PATCH] power: supply: sm5703: raise the USB SDP input and charge limit to 1000 mA
+
+On a PC USB port the 450 mA SDP limit is below the tablet's idle draw
+(about 470 mA), so the battery lost charge even at idle. Raise the SDP
+input and charge limits to 1000 mA. AICL stays enabled, so a weak port
+sags and the charger backs the input current down.
+---
+--- a/drivers/power/supply/sm5703_charger_policy.h
++++ b/drivers/power/supply/sm5703_charger_policy.h
+@@ -167,7 +167,10 @@
+ 
+ /*
+  * The charging limits for one cable and zone.  Base by cable: a TA draws
+- * 1750 mA at the input and 2100 mA into the battery, a USB port 450 mA both.
++ * 1750 mA at the input and 2100 mA into the battery, a USB port 1000 mA
++ * both.  The SDP limit is raised above the 500 mA default because the tablet
++ * uses about 470 mA idle and lost charge on a PC port; the AICL keeps
++ * enabled and backs the input down when a weak port sags.
+  * The WARM and COOL zones cap the charge current at 2000 mA and lower the
+  * float voltage; the stop zones and a missing cable only keep the input
+  * limits so the system keeps running from VBUS.
+@@ -176,8 +179,8 @@
+ 					 enum sm5703_chg_zone zone,
+ 					 struct sm5703_chg_limits *lim)
+ {
+-	lim->input_ma = cable == SM5703_CABLE_TA ? 1750 : 450;
+-	lim->charge_ma = cable == SM5703_CABLE_TA ? 2100 : 450;
++	lim->input_ma = cable == SM5703_CABLE_TA ? 1750 : 1000;
++	lim->charge_ma = cable == SM5703_CABLE_TA ? 2100 : 1000;
+ 	lim->float_mv = 4350;
+ 	lim->recharge_mv = 4300;
+ 	lim->enable = true;
+--- a/drivers/power/supply/sm5703_charger_policy_test.c
++++ b/drivers/power/supply/sm5703_charger_policy_test.c
+@@ -305,8 +305,8 @@
+ 
+ 	/* USB, NORMAL */
+ 	sm5703_chg_get_limits(SM5703_CABLE_USB, SM5703_ZONE_NORMAL, &lim);
+-	CHECK(lim.input_ma == 450);
+-	CHECK(lim.charge_ma == 450);
++	CHECK(lim.input_ma == 1000);
++	CHECK(lim.charge_ma == 1000);
+ 	CHECK(lim.float_mv == 4350);
+ 	CHECK(lim.recharge_mv == 4300);
+ 	CHECK(lim.enable);
+@@ -320,8 +320,8 @@
+ 	CHECK(lim.enable);
+ 
+ 	sm5703_chg_get_limits(SM5703_CABLE_USB, SM5703_ZONE_WARM, &lim);
+-	CHECK(lim.input_ma == 450);
+-	CHECK(lim.charge_ma == 450);	/* base is already below the cap */
++	CHECK(lim.input_ma == 1000);
++	CHECK(lim.charge_ma == 1000);	/* base is already below the cap */
+ 	CHECK(lim.float_mv == 4200);
+ 	CHECK(lim.recharge_mv == 4150);
+ 	CHECK(lim.enable);
+@@ -335,8 +335,8 @@
+ 	CHECK(lim.enable);
+ 
+ 	sm5703_chg_get_limits(SM5703_CABLE_USB, SM5703_ZONE_COOL, &lim);
+-	CHECK(lim.input_ma == 450);
+-	CHECK(lim.charge_ma == 450);
++	CHECK(lim.input_ma == 1000);
++	CHECK(lim.charge_ma == 1000);
+ 	CHECK(lim.float_mv == 4200);
+ 	CHECK(lim.recharge_mv == 4050);
+ 	CHECK(lim.enable);
+@@ -357,15 +357,15 @@
+ 	CHECK(!lim.enable);
+ 
+ 	sm5703_chg_get_limits(SM5703_CABLE_USB, SM5703_ZONE_HOT_STOP, &lim);
+-	CHECK(lim.input_ma == 450);
+-	CHECK(lim.charge_ma == 450);
++	CHECK(lim.input_ma == 1000);
++	CHECK(lim.charge_ma == 1000);
+ 	CHECK(lim.float_mv == 4200);
+ 	CHECK(lim.recharge_mv == 4050);
+ 	CHECK(!lim.enable);
+ 
+ 	sm5703_chg_get_limits(SM5703_CABLE_USB, SM5703_ZONE_COLD_STOP, &lim);
+-	CHECK(lim.input_ma == 450);
+-	CHECK(lim.charge_ma == 450);
++	CHECK(lim.input_ma == 1000);
++	CHECK(lim.charge_ma == 1000);
+ 	CHECK(lim.float_mv == 4200);
+ 	CHECK(lim.recharge_mv == 4050);
+ 	CHECK(!lim.enable);

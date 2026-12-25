@@ -354,7 +354,7 @@ lineCount=1
 lockPanel=false
 opacity=100
 panelSize=48
-plugins=mainmenu,taskbar,statusnotifier,volume,worldclock,keyboard,showdesktop
+plugins=mainmenu,taskbar,statusnotifier,backlight,volume,worldclock,keyboard,showdesktop
 position=Bottom
 reserve-space=true
 show-delay=0
@@ -376,6 +376,10 @@ type=taskbar
 [statusnotifier]
 alignment=Right
 type=statusnotifier
+
+[backlight]
+alignment=Right
+type=backlight
 
 [volume]
 alignment=Right
