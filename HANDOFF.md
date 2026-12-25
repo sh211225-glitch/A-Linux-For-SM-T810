@@ -4,7 +4,16 @@
 - **Bootloader & Loader:** `T810XXS2DTK2`, `kboot-t810.param` in `PARAM` (`mmcblk0p8`, first `0x700000` B, SHA-256 `4bac65809ae9f7dbfb6333c0c5ef322611dc0fb70abea3f7be28d673b5bde729`).
 - **CACHE (`mmcblk0p20`) slots** (64 MiB each, header magic `T8K1`; write with `dd bs=512 seek=<sector>`):
   - **Slot A at sector `131072` (64 MiB), gen 1 SAFE, untouched:** `out-ci/kernel-v6/slot-a-t810-debian.img` (`6.12.114-t810+`, SHA-256 `7d248e355fdbfe9fa8e5e311b5fde045fe3eeb8f73224e84600e96559291e31d`). This is the fallback.
-  - **Slot B at sector `262144` (128 MiB), gen 2 ACTIVE:** `out-ci/kernel-7.3-v2/slot-b-t810-uv62-gpu37.img` (`7.3.11-t810-dirty` + ASV Group 7 A53 `-62.5 mV` / A57 `-62.5 mV` / GPU `-37.5 mV` with `800 mV` SRAM floor, DTB `exynos5433-gts210wifi-asv7-uv62-gpu37.dtb`, SHA-256 `02d4d33fd135d58cefe0d53b8496324a375931ed40222d9fddc10096eda87b73`, 37645 sectors, readback matched!). Proven rollback backups: `slot-b-t810-cpu-uv50.img`, `slot-b-t810-cpu-uv37.img`.
+  - **Slot B at sector `262144` (128 MiB), gen 2 ACTIVE:** `out-ci/kernel-7.3-v3/slot-b-t810-v3-uv62-gpu37.img` (`7.3.11-t810-dirty` CI `51835938597` + C2 CPUIdle + EAS + 5 CPU governors + CS5032 + ASV Group 7 A53 `-62.5 mV` / A57 `-62.5 mV` / GPU `-37.5 mV` `800 mV` SRAM floor, SHA-256 `42536eeb30aff23cbc230f385acd7920d842addb661cd53563c15692cfff5290`, 38817 sectors, readback matched!). Proven rollback backups: `out-ci/kernel-7.3-v2/slot-b-t810-uv62-gpu37.img`, `slot-b-t810-cpu-uv50.img`, `slot-b-t810-cpu-uv37.img`.
+  - **Linux 7.3.11-v3 efficiency & performance features (verified live):**
+    - **C2 per-core CPUIdle (`exynos5433_idle_a53/a57`):** active (`cpu1 C2 usage=5160`, `cpu4 C2 usage=3421`).
+    - **EAS (`ENERGY_MODEL`):** `sched_energy_aware = 1`.
+    - **All CPU governors:** `conservative ondemand userspace powersave performance schedutil`.
+    - **Thermal Profiles (`< 95 °C`):** `Serin (75/82/88)`, **`Dengeli (82/88/92)` default**, `Performans (86/91/94)` in `SM-T810 Kontrol Merkezi` & `sm-t810-power`.
+    - **ZRAM/VM/eMMC tuning:** `zram0 [zstd]`, `mmcblk0 [kyber]` + `read_ahead_kb=256`, `vm.swappiness=100`, `vm.page-cluster=0`, `vm.vfs_cache_pressure=50`.
+    - **CS5032 light sensor:** loaded (`cs5032`).
+    - **Note on `s5p-mfc`:** stale `mc.ko` conflicts with built-in `CONFIG_MEDIA_CONTROLLER=y` (`mc: exports duplicate symbol __media_device_register`); fix on next kernel rebuild by removing old `mc.ko` / cleaning `/lib/modules/7.3.11-t810-dirty` before unpack.
+    - **Measured live results:** Idle PC-USB `+203.1 mA / +0.78 W` charging (`atlas0 49 °C`, `apollo 48 °C`, `sm5703 35.9 °C`). Under `Dengeli (82/88/92)`: 15s 4-core A57 `1.7 GHz @ 1087.5 mV` **4/4 passed (`1168 bogo ops`, `77.39 ops/s`, +16%!)**; 60s 8-core `stress-ng --verify` **8/8 passed (`5432 bogo ops`, `90.13 ops/s`, +11%!, peak `atlas0 83.0 °C` / `apollo 73.0 °C`)**. Zero `panfrost` timeouts.
   - **Linux 7.3 PMIC fix (`8df3c3c`):** Enabled `CONFIG_MFD_SEC_I2C`, `CONFIG_REGULATOR_S2MPS11`, `CONFIG_COMMON_CLK_S2MPS11`, `CONFIG_RTC_DRV_S5M` → `devices_deferred` is completely **empty**, `0 failed systemd units`.
   - **ASV Group 7 Per-Cluster Undervolt (`scripts/patch_dtb_asv7_uv.py`):**
     - A53 (`policy0`): `400..1300 MHz`, `750..1075 mV` (**`-62.5 mV` UV**, floor `750 mV`).
