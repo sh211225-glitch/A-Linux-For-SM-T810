@@ -20,7 +20,7 @@ TOUCH_MODE="${10}"
 THERMAL_PROFILE="${11:-balanced}"
 
 case "$PROFILE_MODE" in auto|ac|battery) ;; *) echo "invalid PROFILE_MODE" >&2; exit 2 ;; esac
-case "$THERMAL_PROFILE" in cool|balanced|perf) ;; *) echo "invalid THERMAL_PROFILE" >&2; exit 2 ;; esac
+case "$THERMAL_PROFILE" in ice|cool|balanced|perf) ;; *) echo "invalid THERMAL_PROFILE" >&2; exit 2 ;; esac
 case "$CPU_GOVERNOR" in schedutil|ondemand|conservative|powersave|performance) ;; *) echo "invalid CPU_GOVERNOR" >&2; exit 2 ;; esac
 for v in "$AC_A53_MAX" "$AC_A57_MAX" "$AC_GPU_MAX" "$BAT_A53_MAX" "$BAT_A57_MAX" "$BAT_GPU_MAX" "$SCREEN_OFF_SEC"; do
     case "$v" in ''|*[!0-9]*) echo "invalid numeric value: $v" >&2; exit 2 ;; esac

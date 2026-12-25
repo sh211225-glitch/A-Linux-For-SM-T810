@@ -32,6 +32,7 @@ DEFAULTS = {
 }
 
 THERMAL_OPTS = [
+    ("ice", "Buz (68 / 74 / 80 °C — El Yakmaz / En Serin)"),
     ("cool", "Serin (75 / 82 / 88 °C)"),
     ("balanced", "Dengeli (82 / 88 / 92 °C — Önerilen)"),
     ("perf", "Performans (86 / 91 / 94 °C — <95 °C güvenli)"),
@@ -52,7 +53,9 @@ GOV_OPTS = [
 ]
 
 A57_OPTS = [
-    ("1200000", "1.2 GHz (Çok serin)"),
+    ("900000", "0.9 GHz (Ultra Tasarruf)"),
+    ("1000000", "1.0 GHz (Çok Serin)"),
+    ("1200000", "1.2 GHz (Serin)"),
     ("1500000", "1.5 GHz (Dengeli)"),
     ("1700000", "1.7 GHz (Önerilen — Verimli)"),
     ("1900000", "1.9 GHz (Maksimum — Sıcak)"),
@@ -65,6 +68,8 @@ A53_OPTS = [
 ]
 
 GPU_OPTS = [
+    ("266000000", "266 MHz (Ultra Tasarruf)"),
+    ("350000000", "350 MHz (Serin)"),
     ("420000000", "420 MHz (Eco)"),
     ("600000000", "600 MHz (Dengeli)"),
     ("700000000", "700 MHz (Maksimum)"),

@@ -6,6 +6,7 @@
 #   AC       : A53 1.3 GHz, A57 1.7 GHz, G3D 700 MHz
 #   battery  : A53 1.0 GHz, A57 1.2 GHz, G3D 420 MHz
 # Thermal profiles (max of atlas0/atlas1/apollo TMU zones, always < 95 C):
+#   ice      : 68 / 74 / 80 C (ultra cool)
 #   cool     : 75 / 82 / 88 C
 #   balanced : 82 / 88 / 92 C (default)
 #   perf     : 86 / 91 / 94 C
@@ -188,6 +189,7 @@ max_cpu_temp() {
 thermal_tier_for() {
     local temp="$1" prev="${2:-0}" tier=0 t1 t2 t3
     case "${THERMAL_PROFILE:-balanced}" in
+        ice)  t1=68000; t2=74000; t3=80000 ;;
         cool) t1=75000; t2=82000; t3=88000 ;;
         perf) t1=86000; t2=91000; t3=94000 ;;
         *)    t1=82000; t2=88000; t3=92000 ;;
@@ -364,6 +366,21 @@ apply_once() {
     fi
 
     case "${THERMAL_PROFILE:-balanced}:$tier" in
+        ice:1)
+            a53="$(min_int "$a53" 1000000)"
+            a57="$(min_int "$a57" 1000000)"
+            gpu="$(min_int "$gpu" 350000000)"
+            ;;
+        ice:2)
+            a53="$(min_int "$a53" 800000)"
+            a57="$(min_int "$a57" 900000)"
+            gpu="$(min_int "$gpu" 266000000)"
+            ;;
+        ice:3)
+            a53="$(min_int "$a53" 600000)"
+            a57="$(min_int "$a57" 800000)"
+            gpu="$(min_int "$gpu" 160000000)"
+            ;;
         cool:1)
             a53="$(min_int "$a53" 1000000)"
             a57="$(min_int "$a57" 1200000)"
