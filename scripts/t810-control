@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""SM-T810 Kontrol Merkezi — Turkish GTK3 control panel for power, CPU/GPU,
+thermal monitoring, screen timeout, brightness, and touch mode.
+"""
+import os
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk
+
+CONFIG_FILE = "/etc/sm-t810-power.conf"
+POWER_BIN = "/usr/local/bin/sm-t810-power-fullghz"
+APPLY_HELPER = "/usr/local/bin/t810-apply-config"
+BRIGHTNESS_BIN = "/usr/local/bin/t810-brightness"
+SCREEN_IDLE_BIN = "/usr/local/bin/t810-screen-idle"
+
+DEFAULTS = {
+    "PROFILE_MODE": "auto",
+    "CPU_GOVERNOR": "schedutil",
+    "AC_A53_MAX": "1300000",
+    "AC_A57_MAX": "1700000",
+    "AC_GPU_MAX": "700000000",
+    "BAT_A53_MAX": "1000000",
+    "BAT_A57_MAX": "1200000",
+    "BAT_GPU_MAX": "420000000",
+    "SCREEN_OFF_SEC": "300",
+    "TOUCH_MODE": "multitouch",
+}
+
+PROFILE_OPTS = [
+    ("auto", "Otomatik (Priz / Pil)"),
+    ("ac", "Priz (Performans)"),
+    ("battery", "Pil (Eco)"),
+]
+
+GOV_OPTS = [
+    ("schedutil", "schedutil (Önerilen — Dengeli)"),
+    ("ondemand", "ondemand (Hızlı tepki)"),
+    ("conservative", "conservative (Yumuşak artış)"),
+    ("powersave", "powersave (En düşük hız)"),
+    ("performance", "performance (Her zaman en yüksek)"),
+]
+
+A57_OPTS = [
+    ("1200000", "1.2 GHz (Çok serin)"),
+    ("1500000", "1.5 GHz (Dengeli)"),
+    ("1700000", "1.7 GHz (Önerilen — Verimli)"),
+    ("1900000", "1.9 GHz (Maksimum — Sıcak)"),
+]
+
+A53_OPTS = [
+    ("1000000", "1.0 GHz (Serin)"),
+    ("1200000", "1.2 GHz (Dengeli)"),
+    ("1300000", "1.3 GHz (Maksimum)"),
+]
+
+GPU_OPTS = [
+    ("420000000", "420 MHz (Eco)"),
+    ("600000000", "600 MHz (Dengeli)"),
+    ("700000000", "700 MHz (Maksimum)"),
+]
+
+SCREEN_OFF_OPTS = [
+    ("60", "1 dakika"),
+    ("180", "3 dakika"),
+    ("300", "5 dakika (Önerilen)"),
+    ("600", "10 dakika"),
+    ("900", "15 dakika"),
+    ("1800", "30 dakika"),
+    ("0", "Asla kapatma"),
+]
+
+TOUCH_OPTS = [
+    ("multitouch", "Doğal Çoklu Dokunmatik (10 Parmak — Önerilen)"),
+    ("mouse", "Tek Parmak Fare Modu (Basılı tut = Sağ tık)"),
+]
+
+
+def read_text(path, default=""):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def load_config():
+    cfg = dict(DEFAULTS)
+    if os.path.exists(CONFIG_FILE):
+        for line in read_text(CONFIG_FILE).splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k in cfg:
+                cfg[k] = v
+    return cfg
+
+
+def find_regulator_uv(target_name):
+    base = "/sys/class/regulator"
+    if not os.path.isdir(base):
+        return None
+    for name in os.listdir(base):
+        p = os.path.join(base, name)
+        if read_text(os.path.join(p, "name")) == target_name:
+            raw = read_text(os.path.join(p, "microvolts"))
+            if raw.isdigit():
+                return int(raw) / 1000.0
+    return None
+
+
+def find_zone_temp(keyword):
+    base = "/sys/class/thermal"
+    if not os.path.isdir(base):
+        return None
+    for name in sorted(os.listdir(base)):
+        if not name.startswith("thermal_zone"):
+            continue
+        p = os.path.join(base, name)
+        ztype = read_text(os.path.join(p, "type"))
+        if keyword in ztype:
+            raw = read_text(os.path.join(p, "temp"))
+            try:
+                val = int(raw)
+                if 0 <= val <= 150000:
+                    return val / 1000.0
+            except ValueError:
+                pass
+    return None
+
+
+def make_combo(options, selected):
+    combo = Gtk.ComboBoxText()
+    active_idx = 0
+    for idx, (val, label) in enumerate(options):
+        combo.append(val, label)
+        if val == str(selected):
+            active_idx = idx
+    combo.set_active(active_idx)
+    combo.set_hexpand(True)
+    return combo
+
+
+def get_combo_val(combo, fallback):
+    val = combo.get_active_id()
+    return val if val is not None else fallback
+
+
+class ControlWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="SM-T810 Kontrol Merkezi")
+        self.set_default_size(640, 680)
+        self.set_border_width(12)
+
+        self.cfg = load_config()
+        self.updating_bl = False
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.add(outer)
+
+        header = Gtk.Label()
+        header.set_markup("<big><b>SM-T810 Kontrol Merkezi</b></big>")
+        header.set_halign(Gtk.Align.START)
+        outer.pack_start(header, False, False, 0)
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        outer.pack_start(scrolled, True, True, 0)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        body.set_margin_end(8)
+        scrolled.add(body)
+
+        # --- Canlı İzleme ---
+        mon_frame = Gtk.Frame(label="  Canlı Donanım İzleme  ")
+        mon_grid = Gtk.Grid(column_spacing=18, row_spacing=6)
+        mon_grid.set_border_width(10)
+        mon_frame.add(mon_grid)
+        body.pack_start(mon_frame, False, False, 0)
+
+        self.lbl_a57 = self._add_mon_row(mon_grid, 0, "CPU Büyük (A57):")
+        self.lbl_a53 = self._add_mon_row(mon_grid, 1, "CPU Küçük (A53):")
+        self.lbl_gpu = self._add_mon_row(mon_grid, 2, "GPU (Mali-T760):")
+        self.lbl_temp = self._add_mon_row(mon_grid, 3, "Sıcaklık (A57 / A53 / Pil):")
+        self.lbl_bat = self._add_mon_row(mon_grid, 4, "Pil & Şarj:")
+        self.lbl_guard = self._add_mon_row(mon_grid, 5, "Termal Koruma / Mod:")
+
+        # --- İşlemci & Güç ---
+        cpu_frame = Gtk.Frame(label="  İşlemci ve Güç Ayarları  ")
+        cpu_grid = Gtk.Grid(column_spacing=12, row_spacing=8)
+        cpu_grid.set_border_width(10)
+        cpu_frame.add(cpu_grid)
+        body.pack_start(cpu_frame, False, False, 0)
+
+        self.cmb_profile = make_combo(PROFILE_OPTS, self.cfg["PROFILE_MODE"])
+        self.cmb_gov = make_combo(GOV_OPTS, self.cfg["CPU_GOVERNOR"])
+        self.cmb_ac_a57 = make_combo(A57_OPTS, self.cfg["AC_A57_MAX"])
+        self.cmb_ac_a53 = make_combo(A53_OPTS, self.cfg["AC_A53_MAX"])
+        self.cmb_ac_gpu = make_combo(GPU_OPTS, self.cfg["AC_GPU_MAX"])
+        self.cmb_bat_a57 = make_combo(A57_OPTS, self.cfg["BAT_A57_MAX"])
+        self.cmb_bat_a53 = make_combo(A53_OPTS, self.cfg["BAT_A53_MAX"])
+        self.cmb_bat_gpu = make_combo(GPU_OPTS, self.cfg["BAT_GPU_MAX"])
+
+        self._add_ctrl_row(cpu_grid, 0, "Güç Profili:", self.cmb_profile)
+        self._add_ctrl_row(cpu_grid, 1, "CPU Governor:", self.cmb_gov)
+        self._add_ctrl_row(cpu_grid, 2, "Prizde A57 Maks:", self.cmb_ac_a57)
+        self._add_ctrl_row(cpu_grid, 3, "Prizde A53 Maks:", self.cmb_ac_a53)
+        self._add_ctrl_row(cpu_grid, 4, "Prizde GPU Maks:", self.cmb_ac_gpu)
+        self._add_ctrl_row(cpu_grid, 5, "Pilde A57 Maks:", self.cmb_bat_a57)
+        self._add_ctrl_row(cpu_grid, 6, "Pilde A53 Maks:", self.cmb_bat_a53)
+        self._add_ctrl_row(cpu_grid, 7, "Pilde GPU Maks:", self.cmb_bat_gpu)
+
+        # --- Ekran & Dokunmatik ---
+        disp_frame = Gtk.Frame(label="  Ekran ve Dokunmatik Ayarları  ")
+        disp_grid = Gtk.Grid(column_spacing=12, row_spacing=8)
+        disp_grid.set_border_width(10)
+        disp_frame.add(disp_grid)
+        body.pack_start(disp_frame, False, False, 0)
+
+        self.scale_bl = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 10, 100, 5)
+        self.scale_bl.set_hexpand(True)
+        self.scale_bl.set_value(self._current_brightness())
+        self.scale_bl.connect("value-changed", self.on_brightness_changed)
+
+        self.cmb_screen_off = make_combo(SCREEN_OFF_OPTS, self.cfg["SCREEN_OFF_SEC"])
+        self.cmb_touch = make_combo(TOUCH_OPTS, self.cfg["TOUCH_MODE"])
+
+        self._add_ctrl_row(disp_grid, 0, "Parlaklık (%):", self.scale_bl)
+        self._add_ctrl_row(disp_grid, 1, "Ekran Kapanma Süresi:", self.cmb_screen_off)
+        self._add_ctrl_row(disp_grid, 2, "Dokunmatik Modu:", self.cmb_touch)
+
+        quick_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_off = Gtk.Button(label="Ekranı Şimdi Kapat")
+        btn_off.connect("clicked", self.on_screen_off_now)
+        btn_kbd = Gtk.Button(label="Ekran Klavyesi (Aç/Kapat)")
+        btn_kbd.connect("clicked", self.on_toggle_kbd)
+        btn_rot = Gtk.Button(label="Oto-Döndürme (Aç/Kapat)")
+        btn_rot.connect("clicked", self.on_toggle_autorotate)
+        quick_row.pack_start(btn_off, True, True, 0)
+        quick_row.pack_start(btn_kbd, True, True, 0)
+        quick_row.pack_start(btn_rot, True, True, 0)
+        disp_grid.attach(quick_row, 0, 3, 2, 1)
+
+        # --- Footer ---
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.lbl_status = Gtk.Label(label="Hazır.")
+        self.lbl_status.set_halign(Gtk.Align.START)
+        self.lbl_status.set_hexpand(True)
+        btn_apply = Gtk.Button(label="Ayarları Uygula ve Kaydet")
+        btn_apply.get_style_context().add_class("suggested-action")
+        btn_apply.set_size_request(220, 44)
+        btn_apply.connect("clicked", self.on_apply)
+        footer.pack_start(self.lbl_status, True, True, 0)
+        footer.pack_start(btn_apply, False, False, 0)
+        outer.pack_start(footer, False, False, 0)
+
+        self.refresh_telemetry()
+        GLib.timeout_add_seconds(2, self.refresh_telemetry)
+
+    def _add_mon_row(self, grid, row, title):
+        lbl_t = Gtk.Label(label=title)
+        lbl_t.set_halign(Gtk.Align.START)
+        lbl_v = Gtk.Label(label="—")
+        lbl_v.set_halign(Gtk.Align.START)
+        lbl_v.set_hexpand(True)
+        grid.attach(lbl_t, 0, row, 1, 1)
+        grid.attach(lbl_v, 1, row, 1, 1)
+        return lbl_v
+
+    def _add_ctrl_row(self, grid, row, title, widget):
+        lbl = Gtk.Label(label=title)
+        lbl.set_halign(Gtk.Align.START)
+        grid.attach(lbl, 0, row, 1, 1)
+        grid.attach(widget, 1, row, 1, 1)
+
+    def _current_brightness(self):
+        cur = read_text("/sys/class/backlight/ana38401-bl/brightness", "191")
+        mx = read_text("/sys/class/backlight/ana38401-bl/max_brightness", "255")
+        try:
+            return max(10, min(100, int(round(int(cur) * 100.0 / max(1, int(mx))))))
+        except ValueError:
+            return 75
+
+    def on_brightness_changed(self, scale):
+        if self.updating_bl:
+            return
+        pct = int(round(scale.get_value()))
+        subprocess.Popen([BRIGHTNESS_BIN, "set", str(pct)])
+
+    def on_screen_off_now(self, _btn):
+        self.lbl_status.set_text("Ekran 1 saniye içinde kapanıyor...")
+        subprocess.Popen(["sh", "-c", "sleep 1; wlopm --off DSI-1 >/dev/null 2>&1 || true"])
+
+    def on_toggle_kbd(self, _btn):
+        subprocess.Popen([POWER_BIN, "keyboard", "toggle"])
+
+    def on_toggle_autorotate(self, _btn):
+        rc = subprocess.call(["pgrep", "-u", str(os.getuid()), "-f", "t810-autorotate"], stdout=subprocess.DEVNULL)
+        if rc == 0:
+            subprocess.call(["pkill", "-u", str(os.getuid()), "-f", "t810-autorotate"])
+            self.lbl_status.set_text("Otomatik döndürme kapatıldı.")
+        else:
+            subprocess.Popen(["/usr/local/bin/t810-autorotate"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.lbl_status.set_text("Otomatik döndürme açıldı.")
+
+    def on_apply(self, _btn):
+        new_cfg = {
+            "PROFILE_MODE": get_combo_val(self.cmb_profile, "auto"),
+            "CPU_GOVERNOR": get_combo_val(self.cmb_gov, "schedutil"),
+            "AC_A53_MAX": get_combo_val(self.cmb_ac_a53, "1300000"),
+            "AC_A57_MAX": get_combo_val(self.cmb_ac_a57, "1700000"),
+            "AC_GPU_MAX": get_combo_val(self.cmb_ac_gpu, "700000000"),
+            "BAT_A53_MAX": get_combo_val(self.cmb_bat_a53, "1000000"),
+            "BAT_A57_MAX": get_combo_val(self.cmb_bat_a57, "1200000"),
+            "BAT_GPU_MAX": get_combo_val(self.cmb_bat_gpu, "420000000"),
+            "SCREEN_OFF_SEC": get_combo_val(self.cmb_screen_off, "300"),
+            "TOUCH_MODE": get_combo_val(self.cmb_touch, "multitouch"),
+        }
+        cmd = [
+            "sudo", "-n", APPLY_HELPER,
+            new_cfg["PROFILE_MODE"],
+            new_cfg["CPU_GOVERNOR"],
+            new_cfg["AC_A53_MAX"],
+            new_cfg["AC_A57_MAX"],
+            new_cfg["AC_GPU_MAX"],
+            new_cfg["BAT_A53_MAX"],
+            new_cfg["BAT_A57_MAX"],
+            new_cfg["BAT_GPU_MAX"],
+            new_cfg["SCREEN_OFF_SEC"],
+            new_cfg["TOUCH_MODE"],
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            self.lbl_status.set_text(f"Hata: {res.stderr.strip() or res.returncode}")
+            return
+        # Restart screen idle daemon in user session
+        if os.path.exists(SCREEN_IDLE_BIN):
+            subprocess.Popen([SCREEN_IDLE_BIN], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.lbl_status.set_text("Ayarlar kaydedildi ve uygulandı.")
+        self.refresh_telemetry()
+
+    def refresh_telemetry(self):
+        f57 = read_text("/sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq", "0")
+        m57 = read_text("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "0")
+        g57 = read_text("/sys/devices/system/cpu/cpufreq/policy4/scaling_governor", "?")
+        v57 = find_regulator_uv("vdd_eagle")
+        self.lbl_a57.set_text(
+            f"{int(f57)//1000 if f57.isdigit() else 0} / {int(m57)//1000 if m57.isdigit() else 0} MHz"
+            f"  ({g57}, {f'{v57:.1f} mV' if v57 else '—'})"
+        )
+
+        f53 = read_text("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq", "0")
+        m53 = read_text("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "0")
+        v53 = find_regulator_uv("vdd_kfc")
+        self.lbl_a53.set_text(
+            f"{int(f53)//1000 if f53.isdigit() else 0} / {int(m53)//1000 if m53.isdigit() else 0} MHz"
+            f"  ({f'{v53:.1f} mV' if v53 else '—'})"
+        )
+
+        fg = read_text("/sys/class/devfreq/14ac0000.gpu/cur_freq", "0")
+        mg = read_text("/sys/class/devfreq/14ac0000.gpu/max_freq", "0")
+        vg = find_regulator_uv("vdd_g3d")
+        self.lbl_gpu.set_text(
+            f"{int(fg)//1000000 if fg.isdigit() else 0} / {int(mg)//1000000 if mg.isdigit() else 0} MHz"
+            f"  ({f'{vg:.1f} mV' if vg else '—'})"
+        )
+
+        t_a57 = find_zone_temp("atlas0")
+        t_a53 = find_zone_temp("apollo")
+        t_bat = find_zone_temp("sm5703")
+        self.lbl_temp.set_text(
+            f"{f'{t_a57:.1f} °C' if t_a57 is not None else '—'}  /  "
+            f"{f'{t_a53:.1f} °C' if t_a53 is not None else '—'}  /  "
+            f"{f'{t_bat:.1f} °C' if t_bat is not None else '—'}"
+        )
+
+        cap = read_text("/sys/class/power_supply/sm5703-fuelgauge/capacity", "?")
+        st = read_text("/sys/class/power_supply/sm5703-fuelgauge/status", "?")
+        cur_ua = read_text("/sys/class/power_supply/sm5703-fuelgauge/current_now", "")
+        cur_str = ""
+        try:
+            cur_str = f"  ({int(cur_ua)/1000.0:+.0f} mA)"
+        except ValueError:
+            pass
+        self.lbl_bat.set_text(f"%{cap}  ({st}){cur_str}")
+
+        tier = read_text("/run/sm-t810-power/thermal", "0")
+        state = read_text("/run/sm-t810-power/state", "")
+        mode = state.split()[0] if state else "?"
+        mode_tr = "Priz" if mode == "ac" else ("Pil" if mode == "battery" else mode)
+        self.lbl_guard.set_text(f"Kademe {tier}  |  Aktif mod: {mode_tr}")
+        return True
+
+
+def main():
+    win = ControlWindow()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

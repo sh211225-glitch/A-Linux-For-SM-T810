@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# t810-apply-config: root helper called by SM-T810 Kontrol Merkezi.
+set -euo pipefail
+
+if [ "$#" -ne 10 ]; then
+    echo "usage: t810-apply-config PROFILE GOV AC_A53 AC_A57 AC_GPU BAT_A53 BAT_A57 BAT_GPU SCREEN_OFF TOUCH" >&2
+    exit 2
+fi
+
+PROFILE_MODE="$1"
+CPU_GOVERNOR="$2"
+AC_A53_MAX="$3"
+AC_A57_MAX="$4"
+AC_GPU_MAX="$5"
+BAT_A53_MAX="$6"
+BAT_A57_MAX="$7"
+BAT_GPU_MAX="$8"
+SCREEN_OFF_SEC="$9"
+TOUCH_MODE="${10}"
+
+case "$PROFILE_MODE" in auto|ac|battery) ;; *) echo "invalid PROFILE_MODE" >&2; exit 2 ;; esac
+case "$CPU_GOVERNOR" in schedutil|ondemand|conservative|powersave|performance) ;; *) echo "invalid CPU_GOVERNOR" >&2; exit 2 ;; esac
+for v in "$AC_A53_MAX" "$AC_A57_MAX" "$AC_GPU_MAX" "$BAT_A53_MAX" "$BAT_A57_MAX" "$BAT_GPU_MAX" "$SCREEN_OFF_SEC"; do
+    case "$v" in ''|*[!0-9]*) echo "invalid numeric value: $v" >&2; exit 2 ;; esac
+done
+case "$TOUCH_MODE" in multitouch|mouse) ;; *) echo "invalid TOUCH_MODE" >&2; exit 2 ;; esac
+
+cat > /etc/sm-t810-power.conf <<EOF
+PROFILE_MODE="$PROFILE_MODE"
+CPU_GOVERNOR="$CPU_GOVERNOR"
+AC_A53_MAX=$AC_A53_MAX
+AC_A57_MAX=$AC_A57_MAX
+AC_GPU_MAX=$AC_GPU_MAX
+BAT_A53_MAX=$BAT_A53_MAX
+BAT_A57_MAX=$BAT_A57_MAX
+BAT_GPU_MAX=$BAT_GPU_MAX
+SCREEN_OFF_SEC=$SCREEN_OFF_SEC
+TOUCH_MODE="$TOUCH_MODE"
+EOF
+chmod 644 /etc/sm-t810-power.conf
+
+rm -f /run/sm-t810-power/mode
+
+if [ "$TOUCH_MODE" = "multitouch" ]; then
+    systemctl disable --now t810-touch-mouse.service >/dev/null 2>&1 || true
+else
+    systemctl enable --now t810-touch-mouse.service >/dev/null 2>&1 || true
+fi
+
+if [ -x /usr/local/bin/sm-t810-power-fullghz ]; then
+    /usr/local/bin/sm-t810-power-fullghz apply
+elif [ -x /usr/local/bin/sm-t810-power ]; then
+    /usr/local/bin/sm-t810-power apply
+fi

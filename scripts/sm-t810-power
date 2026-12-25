@@ -2,8 +2,8 @@
 # sm-t810-power - SM-T810 (gts210wifi) power, thermal, brightness, audio and
 # on-screen keyboard helper.
 #
-# Profiles:
-#   AC       : A53 1.3 GHz, A57 1.9 GHz, G3D 700 MHz
+# Profiles (defaults; overridable via /etc/sm-t810-power.conf):
+#   AC       : A53 1.3 GHz, A57 1.7 GHz, G3D 700 MHz
 #   battery  : A53 1.0 GHz, A57 1.2 GHz, G3D 420 MHz
 # Thermal guard (max of atlas0/atlas1/apollo TMU zones):
 #   >= 75 C  : cap at battery limits (hysteresis 3 C)
@@ -11,10 +11,41 @@
 #   >= 88 C  : A53 0.6 GHz, A57 0.8 GHz, G3D 160 MHz
 set -u
 
+CONFIG_FILE="/etc/sm-t810-power.conf"
 STATE_DIR="/run/sm-t810-power"
 MODE_FILE="$STATE_DIR/mode"
 THERMAL_FILE="$STATE_DIR/thermal"
 LOCK_FILE="/run/sm-t810-power.lock"
+
+# Defaults (Exynos 5433 20nm sweet spot: A57 1.7 GHz on AC)
+PROFILE_MODE="auto"
+CPU_GOVERNOR="schedutil"
+AC_A53_MAX=1300000
+AC_A57_MAX=1700000
+AC_GPU_MAX=700000000
+BAT_A53_MAX=1000000
+BAT_A57_MAX=1200000
+BAT_GPU_MAX=420000000
+SCREEN_OFF_SEC=300
+TOUCH_MODE="multitouch"
+
+load_config() {
+    PROFILE_MODE="auto"
+    CPU_GOVERNOR="schedutil"
+    AC_A53_MAX=1300000
+    AC_A57_MAX=1700000
+    AC_GPU_MAX=700000000
+    BAT_A53_MAX=1000000
+    BAT_A57_MAX=1200000
+    BAT_GPU_MAX=420000000
+    SCREEN_OFF_SEC=300
+    TOUCH_MODE="multitouch"
+    if [ -r "$CONFIG_FILE" ]; then
+        # shellcheck disable=SC1090
+        . "$CONFIG_FILE" 2>/dev/null || true
+    fi
+}
+load_config
 if [ -n "${SM_T810_USER:-}" ]; then
     TABLET_USER="$SM_T810_USER"
 elif id -u HknALT >/dev/null 2>&1; then
@@ -74,7 +105,10 @@ mode_override() {
     local m
     m="$(cat "$MODE_FILE" 2>/dev/null || true)"
     case "$m" in
-        ac|battery) echo "$m" ;;
+        ac|battery) echo "$m"; return 0 ;;
+    esac
+    case "${PROFILE_MODE:-auto}" in
+        ac|battery) echo "$PROFILE_MODE" ;;
         *) echo "auto" ;;
     esac
 }
@@ -189,7 +223,7 @@ apply_cpufreq_policy() {
     pick="$(pick_freq "$avail" "$target" "$maxavail")"
 
     govs="$(cat "$policy/scaling_available_governors" 2>/dev/null || true)"
-    for gov in schedutil ondemand conservative; do
+    for gov in "${CPU_GOVERNOR:-schedutil}" schedutil ondemand conservative; do
         case " $govs " in
             *" $gov "*)
                 if [ "$(cat "$policy/scaling_governor" 2>/dev/null)" != "$gov" ]; then
@@ -270,6 +304,7 @@ min_int() {
 
 apply_once() {
     local mode temp tier prev_tier a53 a57 gpu old_state new_state
+    load_config
     mkdir -p "$STATE_DIR" 2>/dev/null || true
     mode="$(effective_mode)"
 
@@ -286,13 +321,13 @@ apply_once() {
     fi
 
     if [ "$mode" = "ac" ]; then
-        a53=1300000
-        a57=1900000
-        gpu=700000000
+        a53="${AC_A53_MAX:-1300000}"
+        a57="${AC_A57_MAX:-1700000}"
+        gpu="${AC_GPU_MAX:-700000000}"
     else
-        a53=1000000
-        a57=1200000
-        gpu=420000000
+        a53="${BAT_A53_MAX:-1000000}"
+        a57="${BAT_A57_MAX:-1200000}"
+        gpu="${BAT_GPU_MAX:-420000000}"
     fi
 
     case "$tier" in

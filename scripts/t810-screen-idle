@@ -1,0 +1,44 @@
+#!/bin/sh
+# t810-screen-idle: Wayland screen blanking daemon for SM-T810 (swayidle + wlopm).
+# Reads SCREEN_OFF_SEC from /etc/sm-t810-power.conf (default 300s, 0 = never).
+CONFIG="/etc/sm-t810-power.conf"
+SCREEN_OFF_SEC=300
+if [ -r "$CONFIG" ]; then
+    . "$CONFIG" 2>/dev/null || true
+fi
+case "$SCREEN_OFF_SEC" in
+    ''|*[!0-9]*) SCREEN_OFF_SEC=300 ;;
+esac
+
+# Kill any previous instance owned by this user
+pkill -u "$(id -u)" -x swayidle 2>/dev/null || true
+sleep 0.2
+
+if [ "$SCREEN_OFF_SEC" -le 0 ]; then
+    exit 0
+fi
+
+RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+WD="${WAYLAND_DISPLAY:-wayland-0}"
+SAVED_BL="$RUNTIME/t810-saved-bl"
+BL="/sys/class/backlight/ana38401-bl/brightness"
+
+if ! command -v swayidle >/dev/null 2>&1; then
+    exit 0
+fi
+
+i=0
+while [ ! -S "$RUNTIME/$WD" ] && [ "$i" -lt 30 ]; do
+    sleep 1
+    i=$((i + 1))
+done
+
+export XDG_RUNTIME_DIR="$RUNTIME"
+export WAYLAND_DISPLAY="$WD"
+
+OFF_CMD="sh -c 'cat $BL > $SAVED_BL 2>/dev/null || true; wlopm --off DSI-1 >/dev/null 2>&1 || echo 0 > $BL 2>/dev/null || true'"
+ON_CMD="sh -c 'wlopm --on DSI-1 >/dev/null 2>&1 || true; if [ -r $SAVED_BL ]; then cat $SAVED_BL > $BL 2>/dev/null || true; fi'"
+
+exec swayidle -w \
+    timeout "$SCREEN_OFF_SEC" "$OFF_CMD" \
+    resume "$ON_CMD"

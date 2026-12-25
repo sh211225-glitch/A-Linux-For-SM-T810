@@ -27,7 +27,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,keyboard-configuration,console-data,device-tree-compiler,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,gtkgreet,fonts-dejavu-core,labwc,lxqt-session,lxqt-panel,lxqt-config,lxqt-runner,lxqt-policykit,lxqt-powermanagement,liblxqt-backlight-helper,lxqt-qtplugin,lxqt-sudo,lxqt-themes,lxqt-system-theme,lxqt-menu-data,pcmanfm-qt,qterminal,featherpad,pavucontrol-qt,mpv,qt6-wayland,qt6-svg-plugins,adwaita-icon-theme-legacy,waybar,foot,fuzzel,wvkbd,wlr-randr,wl-clipboard,stress-ng,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,alsa-ucm-conf,brightnessctl,nm-tray,blueman,python3,python3-evdev,lxqt-panel-l10n,lxqt-session-l10n,lxqt-config-l10n,lxqt-runner-l10n,lxqt-powermanagement-l10n,lxqt-policykit-l10n,lxqt-sudo-l10n,pcmanfm-qt-l10n,qterminal-l10n,featherpad-l10n,pavucontrol-qt-l10n,firefox-esr-l10n-tr"
+PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,keyboard-configuration,console-data,device-tree-compiler,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,gtkgreet,fonts-dejavu-core,labwc,lxqt-session,lxqt-panel,lxqt-config,lxqt-runner,lxqt-policykit,lxqt-powermanagement,liblxqt-backlight-helper,lxqt-qtplugin,lxqt-sudo,lxqt-themes,lxqt-system-theme,lxqt-menu-data,pcmanfm-qt,qterminal,featherpad,pavucontrol-qt,mpv,qt6-wayland,qt6-svg-plugins,adwaita-icon-theme-legacy,waybar,foot,fuzzel,wvkbd,swayidle,wlopm,wlr-randr,wl-clipboard,stress-ng,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,alsa-ucm-conf,brightnessctl,nm-tray,blueman,python3,python3-evdev,lxqt-panel-l10n,lxqt-session-l10n,lxqt-config-l10n,lxqt-runner-l10n,lxqt-powermanagement-l10n,lxqt-policykit-l10n,lxqt-sudo-l10n,pcmanfm-qt-l10n,qterminal-l10n,featherpad-l10n,pavucontrol-qt-l10n,firefox-esr-l10n-tr"
 
 echo ">>> Running mmdebstrap for Debian 13 (Trixie) arm64"
 mmdebstrap --arch=arm64 --variant=minbase \
@@ -263,8 +263,23 @@ install -m 644 "$SCRIPT_DIR/labwc-rc.xml" "$MNT/home/HknALT/.config/labwc/rc.xml
 install -m 755 "$SCRIPT_DIR/t810-touch-mouse" "$MNT/usr/local/bin/t810-touch-mouse"
 install -m 644 "$SCRIPT_DIR/t810-touch-mouse.service" "$MNT/etc/systemd/system/t810-touch-mouse.service"
 
-# Power/thermal/brightness/audio/keyboard helper + daemon
+# Power/thermal/brightness/audio/keyboard helper + daemon + control panel
 install -m 755 "$SCRIPT_DIR/sm-t810-power" "$MNT/usr/local/bin/sm-t810-power"
+install -m 755 "$SCRIPT_DIR/t810-apply-config" "$MNT/usr/local/bin/t810-apply-config"
+install -m 755 "$SCRIPT_DIR/t810-screen-idle" "$MNT/usr/local/bin/t810-screen-idle"
+install -m 755 "$SCRIPT_DIR/t810-control" "$MNT/usr/local/bin/t810-control"
+cat > "$MNT/etc/sm-t810-power.conf" <<'EOF'
+PROFILE_MODE="auto"
+CPU_GOVERNOR="schedutil"
+AC_A53_MAX=1300000
+AC_A57_MAX=1700000
+AC_GPU_MAX=700000000
+BAT_A53_MAX=1000000
+BAT_A57_MAX=1200000
+BAT_GPU_MAX=420000000
+SCREEN_OFF_SEC=300
+TOUCH_MODE="multitouch"
+EOF
 cat > "$MNT/etc/systemd/system/sm-t810-power.service" <<'EOF'
 [Unit]
 Description=SM-T810 AC/battery profiles and thermal guard
@@ -367,10 +382,17 @@ chmod 755 /usr/local/bin/t810-panel-run
 cat > /home/HknALT/.config/labwc/autostart <<'AUTOSTART'
 wlr-randr --output DSI-1 --scale 1.5
 /usr/local/bin/t810-autorotate &
+/usr/local/bin/t810-screen-idle &
 lxqt-policykit-agent &
 /usr/local/bin/t810-panel-run &
 pcmanfm-qt --desktop --profile lxqt &
 AUTOSTART
+
+mkdir -p /home/HknALT/.config/btop
+cat > /home/HknALT/.config/btop/btop.conf <<'BTOPCONF'
+show_coretemp = True
+cpu_sensor = "/sys/class/thermal/thermal_zone0/temp"
+BTOPCONF
 
 # LXQt panel: preferred_backend + XDG_CURRENT_DESKTOP=LXQt:labwc select wlroots WM backend
 cat > /home/HknALT/.config/lxqt/lxqt.conf <<'LXQTCONF'
@@ -488,11 +510,24 @@ rm -f /home/HknALT/Desktop/keyboard.desktop /home/HknALT/.local/share/applicatio
 touch /home/HknALT/.config/labwc/.t810_lxqt_v2
 chown -R HknALT:HknALT /home/HknALT/.config /home/HknALT/Desktop /home/HknALT/.local
 
+cat > /usr/share/applications/t810-control.desktop <<'CTRL'
+[Desktop Entry]
+Type=Application
+Name=SM-T810 Kontrol Merkezi
+Comment=Islemci, guc, sicaklik, ekran suresi ve dokunmatik ayarlari
+Exec=/usr/local/bin/t810-control
+Icon=preferences-system
+Terminal=false
+Categories=Settings;System;
+CTRL
+chmod 644 /usr/share/applications/t810-control.desktop
+
 if [ -d "/lib/modules/${KERNEL_RELEASE}" ]; then
     depmod -a "${KERNEL_RELEASE}" || true
 fi
 
-systemctl enable ssh NetworkManager bluetooth earlyoom zramswap seatd greetd t810-kboot-mark t810-usb-rndis sm-t810-power t810-touch-mouse
+# Native 10-finger hardware multitouch by default; t810-touch-mouse remains toggleable via t810-control
+systemctl enable ssh NetworkManager bluetooth earlyoom zramswap seatd greetd t810-kboot-mark t810-usb-rndis sm-t810-power
 systemctl mask suspend.target sleep.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target getty@tty1.service
 CHROOT_EOF
 
