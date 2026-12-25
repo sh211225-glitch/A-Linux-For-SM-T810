@@ -168,24 +168,26 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input_dts", type=Path)
     parser.add_argument("output_dts", type=Path)
-    parser.add_argument("--uv-uv", type=int, default=25000, help="CPU undervolt in microvolts (multiple of 6250)")
+    parser.add_argument("--uv-uv", type=int, default=25000, help="Default CPU undervolt in microvolts (multiple of 6250)")
+    parser.add_argument("--a53-uv-uv", type=int, default=None, help="A53 undervolt in microvolts (defaults to --uv-uv)")
+    parser.add_argument("--a57-uv-uv", type=int, default=None, help="A57 undervolt in microvolts (defaults to --uv-uv)")
     parser.add_argument("--gpu-uv-uv", type=int, default=0, help="GPU undervolt in microvolts (multiple of 6250)")
     args = parser.parse_args()
 
-    uv_delta = args.uv_uv
-    gpu_uv_delta = args.gpu_uv_uv
-    if uv_delta < 0 or uv_delta % STEP_UV != 0:
-        raise SystemExit(f"--uv-uv must be a non-negative multiple of {STEP_UV}")
-    if gpu_uv_delta < 0 or gpu_uv_delta % STEP_UV != 0:
-        raise SystemExit(f"--gpu-uv-uv must be a non-negative multiple of {STEP_UV}")
+    a53_uv = args.uv_uv if args.a53_uv_uv is None else args.a53_uv_uv
+    a57_uv = args.uv_uv if args.a57_uv_uv is None else args.a57_uv_uv
+    gpu_uv = args.gpu_uv_uv
+    for label, val in (("--a53-uv-uv", a53_uv), ("--a57-uv-uv", a57_uv), ("--gpu-uv-uv", gpu_uv)):
+        if val < 0 or val % STEP_UV != 0:
+            raise SystemExit(f"{label} must be a non-negative multiple of {STEP_UV}")
 
     text = args.input_dts.read_text(encoding="utf-8")
 
-    # 1. A53 OPP table (400..1300 MHz, 9 states)
+    # 1. A53 OPP table (400..1300 MHz, 9 states; floor 750 mV matches BUCK3 min)
     def patch_a53(body: str, indent: str) -> str:
         for hz, stock_uv in sorted(A53_G7_STOCK.items()):
-            uv = stock_uv - uv_delta
-            assert uv % STEP_UV == 0 and uv >= 700000
+            uv = max(750000, stock_uv - a53_uv)
+            assert uv % STEP_UV == 0
             if hz <= 1200000000:
                 body = patch_opp_volt(body, hz, uv)
             else:
@@ -195,10 +197,10 @@ def main() -> int:
 
     text = replace_unique_node(text, "opp-table-t810-a53", patch_a53)
 
-    # 2. A57 OPP table (800..1900 MHz, 12 states; keep >= 900 mV so EMA1=2 always holds)
+    # 2. A57 OPP table (800..1900 MHz, 12 states; floor 850 mV — EMA 0/0 fuses use EMA=2 on both ranges)
     def patch_a57(body: str, indent: str) -> str:
         for hz, stock_uv in sorted(A57_G7_STOCK.items()):
-            uv = max(900000, stock_uv - uv_delta)
+            uv = max(850000, stock_uv - a57_uv)
             assert uv % STEP_UV == 0
             if hz <= 1500000000:
                 body = patch_opp_volt(body, hz, uv)
@@ -209,13 +211,13 @@ def main() -> int:
 
     text = replace_unique_node(text, "opp-table-t810-a57", patch_a57)
 
-    # 3. G3D Mali-T760 OPP table (160..700 MHz, 8 states)
+    # 3. G3D Mali-T760 OPP table (160..700 MHz, 8 states; strict 800 mV L2/tiler SRAM floor)
     def patch_g3d(body: str, _indent: str) -> str:
-        if gpu_uv_delta == 0:
+        if gpu_uv == 0:
             return body
         for hz, stock_uv in sorted(G3D_G7_STOCK.items()):
-            uv = stock_uv - gpu_uv_delta
-            assert uv % STEP_UV == 0 and uv >= 700000
+            uv = max(800000, stock_uv - gpu_uv)
+            assert uv % STEP_UV == 0
             body = patch_opp_volt(body, hz, uv)
         return body
 
@@ -263,7 +265,7 @@ def main() -> int:
     text = replace_unique_node(text, "atlas1-thermal", lambda b, _i: patch_cooling_maps(b, atlas_updates))
 
     args.output_dts.write_text(text, encoding="utf-8")
-    print(f"Patched {args.input_dts} -> {args.output_dts} (CPU UV = -{uv_delta} uV, GPU UV = -{gpu_uv_delta} uV, BUCK6 ok: {b6_min}..{b6_max})")
+    print(f"Patched {args.input_dts} -> {args.output_dts} (A53 UV = -{a53_uv} uV, A57 UV = -{a57_uv} uV, GPU UV = -{gpu_uv} uV, BUCK6 ok: {b6_min}..{b6_max})")
     return 0
 
 
