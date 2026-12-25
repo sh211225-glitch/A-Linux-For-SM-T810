@@ -6,5 +6,9 @@
       <accelProfile>flat</accelProfile>
       <pointerSpeed>0</pointerSpeed>
     </device>
+    <device category="t810-touch-gestures">
+      <accelProfile>flat</accelProfile>
+      <pointerSpeed>0</pointerSpeed>
+    </device>
   </libinput>
 </labwc_config>

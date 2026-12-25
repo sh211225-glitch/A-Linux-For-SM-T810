@@ -1,0 +1,26 @@
+#!/bin/sh
+# t810-yt: low-power YouTube player using mpv + yt-dlp (720p H.264, Panfrost GPU).
+# Usage: t810-yt [URL]   (reads clipboard via wl-paste when no URL is given)
+set -u
+
+URL="${1:-}"
+if [ -z "$URL" ] && command -v wl-paste >/dev/null 2>&1; then
+    URL="$(wl-paste -n 2>/dev/null || true)"
+fi
+
+case "$URL" in
+    http://*|https://*) ;;
+    *)
+        echo "Kullanim: t810-yt <YouTube URL> (veya linki kopyalayip calistirin)" >&2
+        exit 1
+        ;;
+esac
+
+exec mpv \
+    --vo=gpu \
+    --gpu-api=opengl \
+    --hwdec=auto-safe \
+    --ytdl-format='bestvideo[height<=720][vcodec^=avc1]+bestaudio/best[height<=720]' \
+    --cache=yes \
+    --demuxer-max-bytes=32M \
+    "$URL"

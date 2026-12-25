@@ -1,0 +1,12 @@
+[Unit]
+Description=SM-T810 passive multitouch gestures (long-press right click + double-tap)
+After=systemd-udev-settle.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/t810-touch-gestures
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

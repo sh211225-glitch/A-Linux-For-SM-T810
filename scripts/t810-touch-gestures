@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""SM-T810 passive touch gestures daemon.
+
+Monitors Synaptics s5807 (/dev/input/event0) WITHOUT grabbing it, so labwc
+keeps full native 10-finger hardware multitouch (drag, 2-finger scroll, pinch).
+
+Emits via a virtual pointer (t810-touch-gestures):
+  - Long-press right-click: single stationary finger held >= 0.55 s
+  - Reliable double-tap: two quick stationary single-finger taps within 0.40 s
+    and <= 70 raw units apart (finger-friendly on 264 DPI AMOLED).
+Any gesture involving 2+ fingers suppresses both right-click and double-tap.
+"""
+import os
+import select
+import signal
+import sys
+import time
+
+from evdev import InputDevice, UInput, ecodes as e
+
+TOUCH_PATH = os.environ.get("T810_TOUCH_DEV", "/dev/input/event0")
+STATE_FILE = os.environ.get("T810_TRANSFORM_FILE", "/run/t810-autorotate/transform")
+LONG_PRESS_SEC = 0.55
+MOVE_THRESH = 28.0
+TAP_MAX_SEC = 0.30
+DOUBLE_TAP_GAP_SEC = 0.40
+DOUBLE_TAP_DIST = 70.0
+DOUBLE_TAP_COOLDOWN_SEC = 0.45
+SCREEN_W = 2048
+SCREEN_H = 1536
+SCALE = 1.5
+running = True
+
+
+def log(msg):
+    print("t810-touch-gestures: %s" % msg, file=sys.stderr, flush=True)
+
+
+def read_transform():
+    try:
+        with open(STATE_FILE) as f:
+            t = f.read().strip()
+        if t in ("normal", "90", "180", "270"):
+            return t
+    except OSError:
+        pass
+    return "normal"
+
+
+def map_touch(u, v, xmax, ymax, transform):
+    xn = min(1.0, max(0.0, u / float(xmax)))
+    yn = min(1.0, max(0.0, v / float(ymax)))
+    if transform == "90":
+        x, y = 1.0 - yn, xn
+        w, h = int(SCREEN_H / SCALE), int(SCREEN_W / SCALE)
+    elif transform == "180":
+        x, y = 1.0 - xn, 1.0 - yn
+        w, h = int(SCREEN_W / SCALE), int(SCREEN_H / SCALE)
+    elif transform == "270":
+        x, y = yn, 1.0 - xn
+        w, h = int(SCREEN_H / SCALE), int(SCREEN_W / SCALE)
+    else:
+        x, y = xn, yn
+        w, h = int(SCREEN_W / SCALE), int(SCREEN_H / SCALE)
+    return x * w, y * h
+
+
+class VirtualPointer:
+    def __init__(self):
+        self.ui = UInput(
+            {e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT], e.EV_REL: [e.REL_X, e.REL_Y]},
+            name="t810-touch-gestures",
+            bustype=e.BUS_USB,
+            vendor=0x1209,
+            product=0x8102,
+            version=1,
+        )
+
+    def warp_to(self, tx, ty):
+        for _ in range(2):
+            self.ui.write(e.EV_REL, e.REL_X, -3000)
+            self.ui.write(e.EV_REL, e.REL_Y, -3000)
+            self.ui.syn()
+        dx = int(round(tx))
+        dy = int(round(ty))
+        if dx or dy:
+            self.ui.write(e.EV_REL, e.REL_X, dx)
+            self.ui.write(e.EV_REL, e.REL_Y, dy)
+            self.ui.syn()
+
+    def right_click(self, tx, ty):
+        self.warp_to(tx, ty)
+        self.ui.write(e.EV_KEY, e.BTN_RIGHT, 1)
+        self.ui.syn()
+        self.ui.write(e.EV_KEY, e.BTN_RIGHT, 0)
+        self.ui.syn()
+
+    def double_click(self, tx, ty):
+        self.warp_to(tx, ty)
+        for i in range(2):
+            self.ui.write(e.EV_KEY, e.BTN_LEFT, 1)
+            self.ui.syn()
+            self.ui.write(e.EV_KEY, e.BTN_LEFT, 0)
+            self.ui.syn()
+            if i == 0:
+                time.sleep(0.04)
+
+    def close(self):
+        try:
+            self.ui.close()
+        except OSError:
+            pass
+
+
+def stop_handler(_signum, _frame):
+    global running
+    running = False
+
+
+def main():
+    signal.signal(signal.SIGTERM, stop_handler)
+    signal.signal(signal.SIGINT, stop_handler)
+
+    dev = InputDevice(TOUCH_PATH)
+    try:
+        xmax = dev.absinfo(e.ABS_X).max or 2047
+        ymax = dev.absinfo(e.ABS_Y).max or 1535
+    except Exception:
+        xmax, ymax = 2047, 1535
+
+    ptr = VirtualPointer()
+    log("started passively on %s (no grab; xmax=%d ymax=%d)" % (TOUCH_PATH, xmax, ymax))
+
+    slots = {}
+    cur_slot = 0
+    single = [0, 0]
+    btn_touch = 0
+
+    active = False
+    max_fingers = 0
+    down_t = 0.0
+    down_u = down_v = 0
+    moved = False
+    long_fired = False
+    deadline = 0.0
+
+    last_tap_t = 0.0
+    last_tap_u = last_tap_v = 0
+    cooldown_until = 0.0
+
+    def active_points():
+        pts = [(d[1], d[2]) for d in slots.values() if d[0] >= 0]
+        if not pts and btn_touch:
+            pts = [(single[0], single[1])]
+        return pts
+
+    def process_sync(now):
+        nonlocal active, max_fingers, down_t, down_u, down_v, moved, long_fired, deadline
+        nonlocal last_tap_t, last_tap_u, last_tap_v, cooldown_until
+        pts = active_points()
+        count = len(pts)
+
+        if count > 0 and not active:
+            active = True
+            max_fingers = count
+            down_t = now
+            down_u, down_v = pts[0]
+            moved = False
+            long_fired = False
+            deadline = (now + LONG_PRESS_SEC) if count == 1 else 0.0
+        elif count > 0 and active:
+            if count > max_fingers:
+                max_fingers = count
+                deadline = 0.0
+            if max_fingers == 1:
+                u, v = pts[0]
+                if (abs(u - down_u) + abs(v - down_v)) > MOVE_THRESH:
+                    moved = True
+                    deadline = 0.0
+        elif count == 0 and active:
+            dur = now - down_t
+            if max_fingers == 1 and not moved and not long_fired and dur <= TAP_MAX_SEC:
+                if (
+                    now >= cooldown_until
+                    and last_tap_t > 0.0
+                    and (now - last_tap_t) <= DOUBLE_TAP_GAP_SEC
+                    and (abs(down_u - last_tap_u) + abs(down_v - last_tap_v)) <= DOUBLE_TAP_DIST
+                ):
+                    tx, ty = map_touch(down_u, down_v, xmax, ymax, read_transform())
+                    ptr.double_click(tx, ty)
+                    last_tap_t = 0.0
+                    cooldown_until = now + DOUBLE_TAP_COOLDOWN_SEC
+                else:
+                    last_tap_t = now
+                    last_tap_u, last_tap_v = down_u, down_v
+            else:
+                last_tap_t = 0.0
+            active = False
+            max_fingers = 0
+            deadline = 0.0
+
+    try:
+        while running:
+            timeout = None
+            if active and max_fingers == 1 and not moved and not long_fired and deadline:
+                timeout = max(0.0, deadline - time.time())
+            r, _, _ = select.select([dev], [], [], timeout)
+            now = time.time()
+            if r:
+                for ev in dev.read():
+                    if ev.type == e.EV_ABS:
+                        if ev.code == e.ABS_MT_SLOT:
+                            cur_slot = ev.value
+                        elif ev.code == e.ABS_MT_TRACKING_ID:
+                            if ev.value >= 0:
+                                data = slots.get(cur_slot, [ev.value, single[0], single[1]])
+                                data[0] = ev.value
+                                slots[cur_slot] = data
+                            else:
+                                slots.pop(cur_slot, None)
+                        elif ev.code == e.ABS_MT_POSITION_X:
+                            slots.setdefault(cur_slot, [0, 0, 0])[1] = ev.value
+                        elif ev.code == e.ABS_MT_POSITION_Y:
+                            slots.setdefault(cur_slot, [0, 0, 0])[2] = ev.value
+                        elif ev.code == e.ABS_X:
+                            single[0] = ev.value
+                        elif ev.code == e.ABS_Y:
+                            single[1] = ev.value
+                    elif ev.type == e.EV_KEY and ev.code == e.BTN_TOUCH:
+                        btn_touch = ev.value
+                        if ev.value == 0:
+                            slots.clear()
+                    elif ev.type == e.EV_SYN and ev.code == e.SYN_REPORT:
+                        process_sync(time.time())
+            if (
+                active
+                and max_fingers == 1
+                and not moved
+                and not long_fired
+                and deadline
+                and time.time() >= deadline
+            ):
+                tx, ty = map_touch(down_u, down_v, xmax, ymax, read_transform())
+                ptr.right_click(tx, ty)
+                long_fired = True
+                last_tap_t = 0.0
+                deadline = 0.0
+    finally:
+        ptr.close()
+        log("stopped")
+
+
+if __name__ == "__main__":
+    main()

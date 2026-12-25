@@ -27,7 +27,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,keyboard-configuration,console-data,device-tree-compiler,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,gtkgreet,fonts-dejavu-core,labwc,lxqt-session,lxqt-panel,lxqt-config,lxqt-runner,lxqt-policykit,lxqt-powermanagement,liblxqt-backlight-helper,lxqt-qtplugin,lxqt-sudo,lxqt-themes,lxqt-system-theme,lxqt-menu-data,pcmanfm-qt,qterminal,featherpad,pavucontrol-qt,mpv,qt6-wayland,qt6-svg-plugins,adwaita-icon-theme-legacy,waybar,foot,fuzzel,wvkbd,swayidle,wlopm,wlr-randr,wl-clipboard,stress-ng,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,alsa-ucm-conf,brightnessctl,nm-tray,blueman,python3,python3-evdev,lxqt-panel-l10n,lxqt-session-l10n,lxqt-config-l10n,lxqt-runner-l10n,lxqt-powermanagement-l10n,lxqt-policykit-l10n,lxqt-sudo-l10n,pcmanfm-qt-l10n,qterminal-l10n,featherpad-l10n,pavucontrol-qt-l10n,firefox-esr-l10n-tr"
+PKGS="systemd,systemd-sysv,udev,dbus,sudo,locales,keyboard-configuration,console-data,device-tree-compiler,openssh-server,network-manager,wpasupplicant,bluez,zram-tools,earlyoom,ca-certificates,curl,nano,htop,iproute2,iputils-ping,kmod,udhcpd,wireless-regdb,seatd,greetd,gtkgreet,fonts-dejavu-core,labwc,lxqt-session,lxqt-panel,lxqt-config,lxqt-runner,lxqt-policykit,lxqt-powermanagement,liblxqt-backlight-helper,lxqt-qtplugin,lxqt-sudo,lxqt-themes,lxqt-system-theme,lxqt-menu-data,pcmanfm-qt,qterminal,featherpad,pavucontrol-qt,mpv,yt-dlp,qt6-wayland,qt6-svg-plugins,adwaita-icon-theme-legacy,waybar,foot,fuzzel,wvkbd,swayidle,wlopm,wlr-randr,wl-clipboard,stress-ng,libgl1-mesa-dri,libegl-mesa0,libgles2,libgl1,mesa-utils,kmscube,pipewire,pipewire-pulse,wireplumber,alsa-utils,alsa-ucm-conf,brightnessctl,nm-tray,blueman,python3,python3-evdev,lxqt-panel-l10n,lxqt-session-l10n,lxqt-config-l10n,lxqt-runner-l10n,lxqt-powermanagement-l10n,lxqt-policykit-l10n,lxqt-sudo-l10n,pcmanfm-qt-l10n,qterminal-l10n,featherpad-l10n,pavucontrol-qt-l10n,firefox-esr-l10n-tr"
 
 echo ">>> Running mmdebstrap for Debian 13 (Trixie) arm64"
 mmdebstrap --arch=arm64 --variant=minbase \
@@ -187,6 +187,7 @@ export XDG_SESSION_DESKTOP=LXQt
 export XDG_MENU_PREFIX=lxqt-
 export QT_QPA_PLATFORM=wayland
 export MOZ_ENABLE_WAYLAND=1
+export MOZ_USE_XINPUT2=1
 export GDK_BACKEND=wayland
 export WLR_NO_HARDWARE_CURSORS=1
 export LANG=tr_TR.UTF-8
@@ -262,6 +263,24 @@ install -m 755 "$SCRIPT_DIR/t810-autorotate" "$MNT/usr/local/bin/t810-autorotate
 install -m 644 "$SCRIPT_DIR/labwc-rc.xml" "$MNT/home/HknALT/.config/labwc/rc.xml"
 install -m 755 "$SCRIPT_DIR/t810-touch-mouse" "$MNT/usr/local/bin/t810-touch-mouse"
 install -m 644 "$SCRIPT_DIR/t810-touch-mouse.service" "$MNT/etc/systemd/system/t810-touch-mouse.service"
+install -m 755 "$SCRIPT_DIR/t810-touch-gestures" "$MNT/usr/local/bin/t810-touch-gestures"
+install -m 644 "$SCRIPT_DIR/t810-touch-gestures.service" "$MNT/etc/systemd/system/t810-touch-gestures.service"
+install -m 755 "$SCRIPT_DIR/t810-yt" "$MNT/usr/local/bin/t810-yt"
+
+mkdir -p "$MNT/etc/firefox-esr"
+cat > "$MNT/etc/firefox-esr/99-t810-power.js" <<'EOF'
+// SM-T810 power & Panfrost GPU optimization
+pref("media.av1.enabled", false);
+pref("media.mediasource.vp9.enabled", false);
+pref("media.webm.enabled", false);
+pref("gfx.webrender.all", true);
+pref("gfx.webrender.compositor.force-enabled", true);
+pref("ui.systemUsesDarkTheme", 1);
+pref("layout.css.prefers-color-scheme.content-override", 0);
+pref("apz.gtk.kinetic_scroll.enabled", true);
+pref("dom.w3c_touch_events.enabled", 1);
+pref("toolkit.cosmeticAnimations.enabled", false);
+EOF
 
 # Power/thermal/brightness/audio/keyboard helper + daemon + control panel
 install -m 755 "$SCRIPT_DIR/sm-t810-power" "$MNT/usr/local/bin/sm-t810-power"
@@ -522,12 +541,24 @@ Categories=Settings;System;
 CTRL
 chmod 644 /usr/share/applications/t810-control.desktop
 
+cat > /usr/share/applications/t810-yt.desktop <<'YT'
+[Desktop Entry]
+Type=Application
+Name=Panodan YouTube Oynat (Dusuk Guc)
+Comment=Kopyalanan YouTube baglantisini mpv 720p H.264 ile oynat
+Exec=/usr/local/bin/t810-yt
+Icon=video-x-generic
+Terminal=false
+Categories=AudioVideo;Video;
+YT
+chmod 644 /usr/share/applications/t810-yt.desktop
+
 if [ -d "/lib/modules/${KERNEL_RELEASE}" ]; then
     depmod -a "${KERNEL_RELEASE}" || true
 fi
 
-# Native 10-finger hardware multitouch by default; t810-touch-mouse remains toggleable via t810-control
-systemctl enable ssh NetworkManager bluetooth earlyoom zramswap seatd greetd t810-kboot-mark t810-usb-rndis sm-t810-power
+# Native 10-finger hardware multitouch + passive right-click/double-tap gestures by default
+systemctl enable ssh NetworkManager bluetooth earlyoom zramswap seatd greetd t810-kboot-mark t810-usb-rndis sm-t810-power t810-touch-gestures
 systemctl mask suspend.target sleep.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target getty@tty1.service
 CHROOT_EOF
 

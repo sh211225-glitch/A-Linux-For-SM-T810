@@ -74,8 +74,8 @@ SCREEN_OFF_OPTS = [
 ]
 
 TOUCH_OPTS = [
-    ("multitouch", "Doğal Çoklu Dokunmatik (10 Parmak — Önerilen)"),
-    ("mouse", "Tek Parmak Fare Modu (Basılı tut = Sağ tık)"),
+    ("multitouch", "Doğal 10 Parmak + Basılı Tut Sağ-Tık & Çift Tık (Önerilen)"),
+    ("mouse", "Tek Parmak Fare Modu (Eski Mod)"),
 ]
 
 
