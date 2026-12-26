@@ -23,6 +23,7 @@ BAT_BRIGHTNESS=0
 AC_SCREEN_OFF_SEC=600
 BAT_SCREEN_OFF_SEC=180
 AUTO_BRIGHTNESS=0
+GAME_MODE=0
 
 # Seed from existing config so partial KEY=VALUE updates preserve other keys
 if [ -r "$CONFIG_FILE" ]; then
@@ -82,6 +83,7 @@ if [[ "$1" == *=* ]]; then
             AC_SCREEN_OFF_SEC) AC_SCREEN_OFF_SEC="$v" ;;
             BAT_SCREEN_OFF_SEC) BAT_SCREEN_OFF_SEC="$v" ;;
             AUTO_BRIGHTNESS) AUTO_BRIGHTNESS="$v" ;;
+            GAME_MODE) GAME_MODE="$v" ;;
             *)
                 echo "unknown config key: $k" >&2
                 exit 2
@@ -128,6 +130,7 @@ check_uint_range BAT_BRIGHTNESS "$BAT_BRIGHTNESS" 0 100
 check_uint_range AC_SCREEN_OFF_SEC "$AC_SCREEN_OFF_SEC" 0 7200
 check_uint_range BAT_SCREEN_OFF_SEC "$BAT_SCREEN_OFF_SEC" 0 7200
 check_uint_range AUTO_BRIGHTNESS "$AUTO_BRIGHTNESS" 0 1
+check_uint_range GAME_MODE "$GAME_MODE" 0 1
 
 cat > "$CONFIG_FILE" <<EOF
 PROFILE_MODE="$PROFILE_MODE"
@@ -149,6 +152,7 @@ BAT_BRIGHTNESS=$BAT_BRIGHTNESS
 BAT_SCREEN_OFF_SEC=$BAT_SCREEN_OFF_SEC
 SCREEN_OFF_SEC=$AC_SCREEN_OFF_SEC
 AUTO_BRIGHTNESS=$AUTO_BRIGHTNESS
+GAME_MODE=$GAME_MODE
 TOUCH_MODE="$TOUCH_MODE"
 EOF
 chmod 644 "$CONFIG_FILE"
@@ -163,7 +167,10 @@ else
     systemctl enable --now t810-touch-mouse.service >/dev/null 2>&1 || true
 fi
 
-if [ -f /etc/systemd/system/t810-autobrightness.service ]; then
+if [ "$GAME_MODE" = "1" ]; then
+    systemctl stop t810-autobrightness.service >/dev/null 2>&1 || true
+    pkill -f 'blueman-applet|blueman-tray|obexd|swayidle' >/dev/null 2>&1 || true
+elif [ -f /etc/systemd/system/t810-autobrightness.service ]; then
     if [ "$AUTO_BRIGHTNESS" = "1" ]; then
         systemctl enable --now t810-autobrightness.service >/dev/null 2>&1 || true
     else

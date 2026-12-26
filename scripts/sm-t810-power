@@ -39,6 +39,7 @@ AC_SCREEN_OFF_SEC=600
 BAT_SCREEN_OFF_SEC=180
 SCREEN_OFF_SEC=300
 TOUCH_MODE="multitouch"
+GAME_MODE=0
 
 load_config() {
     PROFILE_MODE="auto"
@@ -60,6 +61,7 @@ load_config() {
     BAT_SCREEN_OFF_SEC=""
     SCREEN_OFF_SEC=300
     TOUCH_MODE="multitouch"
+    GAME_MODE=0
     if [ -r "$CONFIG_FILE" ]; then
         # shellcheck disable=SC1090
         . "$CONFIG_FILE" 2>/dev/null || true
@@ -345,13 +347,29 @@ find_gpu_devfreq() {
     return 1
 }
 
+tune_ondemand() {
+    local d="/sys/devices/system/cpu/cpufreq/ondemand"
+    [ -d "$d" ] || return 0
+    if [ "${GAME_MODE:-0}" = "1" ]; then
+        [ -w "$d/up_threshold" ] && echo 65 > "$d/up_threshold" 2>/dev/null || true
+        [ -w "$d/sampling_down_factor" ] && echo 5 > "$d/sampling_down_factor" 2>/dev/null || true
+    else
+        [ -w "$d/up_threshold" ] && echo 70 > "$d/up_threshold" 2>/dev/null || true
+        [ -w "$d/sampling_down_factor" ] && echo 4 > "$d/sampling_down_factor" 2>/dev/null || true
+    fi
+    [ -w "$d/io_is_busy" ] && echo 1 > "$d/io_is_busy" 2>/dev/null || true
+}
+
 apply_gpu() {
-    local target="$1" d avail pick curmin govs gov
+    local target="$1" req_min="${2:-160000000}" d avail pick pick_min curmin curmax govs gov
     d="$(find_gpu_devfreq)" || return 0
     [ -w "$d/max_freq" ] || return 0
     avail="$(cat "$d/available_frequencies" 2>/dev/null || true)"
     [ -n "$avail" ] || return 0
     pick="$(pick_freq "$avail" "$target" 0)"
+    [ "$req_min" -gt "$pick" ] && req_min="$pick"
+    pick_min="$(pick_freq "$avail" "$req_min" 160000000)"
+    [ "$pick_min" -gt "$pick" ] && pick_min="$pick"
     govs="$(cat "$d/available_governors" 2>/dev/null || true)"
     for gov in simple_ondemand; do
         case " $govs " in
@@ -363,11 +381,15 @@ apply_gpu() {
         esac
     done
     curmin="$(read_uint "$d/min_freq" || echo 0)"
-    if [ "$curmin" -gt "$pick" ]; then
-        echo "$pick" > "$d/min_freq" 2>/dev/null || true
+    curmax="$(read_uint "$d/max_freq" || echo 0)"
+    if [ "$pick" -lt "$curmin" ] && [ -w "$d/min_freq" ]; then
+        echo "$pick_min" > "$d/min_freq" 2>/dev/null || true
     fi
-    if [ "$(read_uint "$d/max_freq" || echo 0)" != "$pick" ]; then
+    if [ "$curmax" != "$pick" ]; then
         echo "$pick" > "$d/max_freq" 2>/dev/null || true
+    fi
+    if [ -w "$d/min_freq" ] && [ "$(read_uint "$d/min_freq" || echo 0)" != "$pick_min" ]; then
+        echo "$pick_min" > "$d/min_freq" 2>/dev/null || true
     fi
 }
 
@@ -498,13 +520,18 @@ apply_once() {
     esac
 
     apply_cpufreq "$a53" "$a57" "$active_gov"
-    apply_gpu "$gpu"
+    tune_ondemand
+    local gpu_min=160000000
+    if [ "${GAME_MODE:-0}" = "1" ] && [ "$tier" -eq 0 ]; then
+        gpu_min="$(min_int "$gpu" 350000000)"
+    fi
+    apply_gpu "$gpu" "$gpu_min"
 
-    new_state="$mode $temp $tier $a53 $a57 $gpu $active_thermal $active_gov"
+    new_state="$mode $temp $tier $a53 $a57 $gpu $active_thermal $active_gov ${GAME_MODE:-0}"
     old_state="$(cat "$STATE_DIR/state" 2>/dev/null || true)"
     if [ "$new_state" != "$old_state" ]; then
         echo "$new_state" > "$STATE_DIR/state" 2>/dev/null || true
-        log "state: mode=$mode temp=${temp}mC tier=$tier thermal=$active_thermal gov=$active_gov targets=A53:${a53} A57:${a57} G3D:${gpu}"
+        log "state: mode=$mode temp=${temp}mC tier=$tier thermal=$active_thermal gov=$active_gov game=${GAME_MODE:-0} targets=A53:${a53} A57:${a57} G3D:${gpu}min${gpu_min}"
     fi
 
     if [ "$mode" != "$last_mode" ]; then

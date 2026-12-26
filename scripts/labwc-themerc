@@ -1,0 +1,8 @@
+# SM-T810 balanced touch-friendly window titlebar overrides for 1.35x scale (1517x1138)
+titlebar.height: 34
+window.titlebar.padding.width: 8
+window.titlebar.padding.height: 3
+window.button.width: 36
+window.button.height: 28
+window.button.spacing: 14
+border.width: 3

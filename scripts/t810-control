@@ -39,6 +39,7 @@ DEFAULTS = {
     "BAT_SCREEN_OFF_SEC": "180",
     "SCREEN_OFF_SEC": "300",
     "AUTO_BRIGHTNESS": "0",
+    "GAME_MODE": "0",
     "TOUCH_MODE": "multitouch",
 }
 
@@ -464,6 +465,15 @@ class ControlWindow(Gtk.Window):
         self._add_ctrl_row(grid, 2, "Otomatik Parlaklık:", self.cmb_als)
         self._add_ctrl_row(grid, 3, "Dokunmatik Modu:", self.cmb_touch)
 
+        self._updating_gm = False
+        gm_active = str(self.cfg.get("GAME_MODE", "0")) == "1"
+        self.btn_gamemode = Gtk.ToggleButton()
+        self.btn_gamemode.set_size_request(-1, 42)
+        self.btn_gamemode.set_active(gm_active)
+        self._update_gamemode_label(gm_active)
+        self.btn_gamemode.connect("toggled", self.on_toggle_gamemode)
+        box.pack_start(self.btn_gamemode, False, False, 0)
+
         quick_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         btn_sleep = Gtk.Button(label="Uykuya Geç")
         btn_sleep.connect("clicked", self.on_sleep_now)
@@ -548,6 +558,35 @@ class ControlWindow(Gtk.Window):
     def on_toggle_kbd(self, _btn):
         subprocess.Popen([POWER_BIN, "keyboard", "toggle"])
 
+    def _update_gamemode_label(self, active):
+        if active:
+            self.btn_gamemode.set_label("Oyun Modu: AÇIK  (CPU/GPU hızlı tepki, ~120 MB ek RAM, uyku kapalı)")
+        else:
+            self.btn_gamemode.set_label("Oyun Modu: Kapalı  (Hızlı Performans İçin Aç)")
+
+    def on_toggle_gamemode(self, btn):
+        if self._updating_gm:
+            return
+        active = btn.get_active()
+        val = "1" if active else "0"
+        res = subprocess.run(["sudo", "-n", APPLY_HELPER, f"GAME_MODE={val}"], capture_output=True, text=True)
+        if res.returncode != 0:
+            self._updating_gm = True
+            btn.set_active(not active)
+            self._updating_gm = False
+            self.lbl_status.set_text(f"Oyun Modu hatası: {res.stderr.strip() or res.returncode}")
+            return
+        self.cfg["GAME_MODE"] = val
+        self._update_gamemode_label(active)
+        if not active and os.path.exists(SCREEN_IDLE_BIN):
+            subprocess.Popen([SCREEN_IDLE_BIN], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.lbl_status.set_text(
+            "Oyun Modu açıldı (agresif CPU/GPU tepkisi + arka plan temizliği)."
+            if active
+            else "Oyun Modu kapatıldı (normal dengeli profile dönüldü)."
+        )
+        self.refresh_telemetry()
+
     def on_toggle_autorotate(self, _btn):
         rc = subprocess.call(["pgrep", "-u", str(os.getuid()), "-f", "t810-autorotate"], stdout=subprocess.DEVNULL)
         if rc == 0:
@@ -576,6 +615,7 @@ class ControlWindow(Gtk.Window):
             f"BAT_BRIGHTNESS={get_combo_val(self.bat_ctrls['BRIGHTNESS'], '0')}",
             f"BAT_SCREEN_OFF_SEC={get_combo_val(self.bat_ctrls['SCREEN_OFF_SEC'], '180')}",
             f"AUTO_BRIGHTNESS={get_combo_val(self.cmb_als, '0')}",
+            f"GAME_MODE={'1' if self.btn_gamemode.get_active() else '0'}",
         ]
         res = subprocess.run(["sudo", "-n", APPLY_HELPER] + kv, capture_output=True, text=True)
         if res.returncode != 0:
@@ -655,7 +695,8 @@ class ControlWindow(Gtk.Window):
         prof_tr = THERMAL_LABELS.get(prof, prof) if prof else "—"
         lux = read_als_lux()
         lux_str = f"  |  Işık: {lux} lux" if lux is not None else ""
-        self.lbl_guard.set_text(f"{mode_tr}  |  Termal: {prof_tr} (Kademe {tier}){lux_str}")
+        gm_str = "  |  Oyun Modu: AÇIK" if self.cfg.get("GAME_MODE", "0") == "1" else ""
+        self.lbl_guard.set_text(f"{mode_tr}  |  Termal: {prof_tr} (Kademe {tier}){lux_str}{gm_str}")
 
         ccc = read_text("/sys/class/power_supply/sm5703-charger/constant_charge_current", "")
         ccv = read_text("/sys/class/power_supply/sm5703-charger/constant_charge_voltage", "")

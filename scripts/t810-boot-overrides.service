@@ -6,7 +6,7 @@ After=local-fs.target
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c '[ -x /usr/local/bin/t810-autorotate-dyn ] && cp -f /usr/local/bin/t810-autorotate-dyn /usr/local/bin/t810-autorotate && chmod 755 /usr/local/bin/t810-autorotate; [ -e /sys/module/pcie_aspm/parameters/policy ] && echo performance > /sys/module/pcie_aspm/parameters/policy 2>/dev/null || true; for f in /sys/bus/pci/devices/0000:01:00.0/link/*aspm* /sys/bus/pci/devices/0000:01:00.0/link/clkpm; do [ -e "$f" ] && echo 0 > "$f" 2>/dev/null || true; done; true'
+ExecStart=/bin/sh -c '[ -x /usr/local/bin/t810-autorotate-dyn ] && cp -f /usr/local/bin/t810-autorotate-dyn /usr/local/bin/t810-autorotate && chmod 755 /usr/local/bin/t810-autorotate; [ -f /home/HknALT/.config/labwc/autostart ] && sed -i "s/--scale [0-9.]*/--scale 1.35/" /home/HknALT/.config/labwc/autostart || true; [ -e /sys/module/pcie_aspm/parameters/policy ] && echo performance > /sys/module/pcie_aspm/parameters/policy 2>/dev/null || true; for f in /sys/bus/pci/devices/0000:01:00.0/link/*aspm* /sys/bus/pci/devices/0000:01:00.0/link/clkpm; do [ -e "$f" ] && echo 0 > "$f" 2>/dev/null || true; done; [ -w /sys/block/mmcblk0/queue/scheduler ] && echo mq-deadline > /sys/block/mmcblk0/queue/scheduler 2>/dev/null || true; [ -w /sys/block/loop0/queue/read_ahead_kb ] && echo 256 > /sys/block/loop0/queue/read_ahead_kb 2>/dev/null || true; true'
 RemainAfterExit=yes
 
 [Install]
