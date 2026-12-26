@@ -1,10 +1,22 @@
 #!/bin/sh
 # t810-screen-idle: Wayland screen blanking daemon for SM-T810 (swayidle + wlopm).
-# Reads SCREEN_OFF_SEC from /etc/sm-t810-power.conf (default 300s, 0 = never).
+# Reads per-mode AC_SCREEN_OFF_SEC / BAT_SCREEN_OFF_SEC (fallback SCREEN_OFF_SEC).
 CONFIG="/etc/sm-t810-power.conf"
+STATE="/run/sm-t810-power/state"
 SCREEN_OFF_SEC=300
+AC_SCREEN_OFF_SEC=""
+BAT_SCREEN_OFF_SEC=""
 if [ -r "$CONFIG" ]; then
     . "$CONFIG" 2>/dev/null || true
+fi
+ACTIVE_MODE=""
+if [ -r "$STATE" ]; then
+    ACTIVE_MODE="$(awk '{print $1}' "$STATE" 2>/dev/null || true)"
+fi
+if [ "$ACTIVE_MODE" = "ac" ] && [ -n "$AC_SCREEN_OFF_SEC" ]; then
+    SCREEN_OFF_SEC="$AC_SCREEN_OFF_SEC"
+elif [ "$ACTIVE_MODE" = "battery" ] && [ -n "$BAT_SCREEN_OFF_SEC" ]; then
+    SCREEN_OFF_SEC="$BAT_SCREEN_OFF_SEC"
 fi
 case "$SCREEN_OFF_SEC" in
     ''|*[!0-9]*) SCREEN_OFF_SEC=300 ;;

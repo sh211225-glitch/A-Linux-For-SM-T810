@@ -1,48 +1,155 @@
 #!/usr/bin/env bash
 # t810-apply-config: root helper called by SM-T810 Kontrol Merkezi.
+# Supports validated KEY=VALUE pairs (preferred) and legacy 10/11 positional args.
 set -euo pipefail
 
-if [ "$#" -lt 10 ] || [ "$#" -gt 11 ]; then
-    echo "usage: t810-apply-config PROFILE GOV AC_A53 AC_A57 AC_GPU BAT_A53 BAT_A57 BAT_GPU SCREEN_OFF TOUCH [THERMAL_PROFILE]" >&2
+CONFIG_FILE="/etc/sm-t810-power.conf"
+
+# Defaults (Exynos 5433 sweet spot with proven UV: -75/-75/-62.5 mV)
+PROFILE_MODE="auto"
+TOUCH_MODE="multitouch"
+AC_THERMAL_PROFILE="cool"
+BAT_THERMAL_PROFILE="cool"
+AC_GOVERNOR="schedutil"
+BAT_GOVERNOR="schedutil"
+AC_A53_MAX=1300000
+AC_A57_MAX=1500000
+AC_GPU_MAX=550000000
+BAT_A53_MAX=1000000
+BAT_A57_MAX=1200000
+BAT_GPU_MAX=420000000
+AC_BRIGHTNESS=0
+BAT_BRIGHTNESS=0
+AC_SCREEN_OFF_SEC=600
+BAT_SCREEN_OFF_SEC=180
+
+# Seed from existing config so partial KEY=VALUE updates preserve other keys
+if [ -r "$CONFIG_FILE" ]; then
+    # shellcheck disable=SC1090
+    . "$CONFIG_FILE" 2>/dev/null || true
+    : "${AC_THERMAL_PROFILE:=${THERMAL_PROFILE:-cool}}"
+    : "${BAT_THERMAL_PROFILE:=${THERMAL_PROFILE:-cool}}"
+    : "${AC_GOVERNOR:=${CPU_GOVERNOR:-schedutil}}"
+    : "${BAT_GOVERNOR:=${CPU_GOVERNOR:-schedutil}}"
+    : "${AC_SCREEN_OFF_SEC:=${SCREEN_OFF_SEC:-600}}"
+    : "${BAT_SCREEN_OFF_SEC:=${SCREEN_OFF_SEC:-180}}"
+fi
+
+check_uint_range() {
+    local name="$1" val="$2" lo="$3" hi="$4"
+    case "$val" in
+        ''|*[!0-9]*) echo "invalid numeric value for $name: $val" >&2; exit 2 ;;
+    esac
+    if [ "$val" -lt "$lo" ] || [ "$val" -gt "$hi" ]; then
+        echo "out-of-range value for $name: $val (expected ${lo}..${hi})" >&2
+        exit 2
+    fi
+}
+
+if [ "$#" -eq 0 ]; then
+    echo "usage: t810-apply-config KEY=VALUE [...]" >&2
     exit 2
 fi
 
-PROFILE_MODE="$1"
-CPU_GOVERNOR="$2"
-AC_A53_MAX="$3"
-AC_A57_MAX="$4"
-AC_GPU_MAX="$5"
-BAT_A53_MAX="$6"
-BAT_A57_MAX="$7"
-BAT_GPU_MAX="$8"
-SCREEN_OFF_SEC="$9"
-TOUCH_MODE="${10}"
-THERMAL_PROFILE="${11:-balanced}"
+if [[ "$1" == *=* ]]; then
+    for arg in "$@"; do
+        case "$arg" in
+            *=*)
+                k="${arg%%=*}"
+                v="${arg#*=}"
+                ;;
+            *)
+                echo "invalid argument (expected KEY=VALUE): $arg" >&2
+                exit 2
+                ;;
+        esac
+        case "$k" in
+            PROFILE_MODE) PROFILE_MODE="$v" ;;
+            TOUCH_MODE) TOUCH_MODE="$v" ;;
+            AC_THERMAL_PROFILE) AC_THERMAL_PROFILE="$v" ;;
+            BAT_THERMAL_PROFILE) BAT_THERMAL_PROFILE="$v" ;;
+            AC_GOVERNOR) AC_GOVERNOR="$v" ;;
+            BAT_GOVERNOR) BAT_GOVERNOR="$v" ;;
+            AC_A53_MAX) AC_A53_MAX="$v" ;;
+            AC_A57_MAX) AC_A57_MAX="$v" ;;
+            AC_GPU_MAX) AC_GPU_MAX="$v" ;;
+            BAT_A53_MAX) BAT_A53_MAX="$v" ;;
+            BAT_A57_MAX) BAT_A57_MAX="$v" ;;
+            BAT_GPU_MAX) BAT_GPU_MAX="$v" ;;
+            AC_BRIGHTNESS) AC_BRIGHTNESS="$v" ;;
+            BAT_BRIGHTNESS) BAT_BRIGHTNESS="$v" ;;
+            AC_SCREEN_OFF_SEC) AC_SCREEN_OFF_SEC="$v" ;;
+            BAT_SCREEN_OFF_SEC) BAT_SCREEN_OFF_SEC="$v" ;;
+            *)
+                echo "unknown config key: $k" >&2
+                exit 2
+                ;;
+        esac
+    done
+elif [ "$#" -eq 10 ] || [ "$#" -eq 11 ]; then
+    PROFILE_MODE="$1"
+    AC_GOVERNOR="$2"
+    BAT_GOVERNOR="$2"
+    AC_A53_MAX="$3"
+    AC_A57_MAX="$4"
+    AC_GPU_MAX="$5"
+    BAT_A53_MAX="$6"
+    BAT_A57_MAX="$7"
+    BAT_GPU_MAX="$8"
+    AC_SCREEN_OFF_SEC="$9"
+    BAT_SCREEN_OFF_SEC="$9"
+    TOUCH_MODE="${10}"
+    AC_THERMAL_PROFILE="${11:-cool}"
+    BAT_THERMAL_PROFILE="${11:-cool}"
+else
+    echo "usage: t810-apply-config KEY=VALUE [...]" >&2
+    exit 2
+fi
 
 case "$PROFILE_MODE" in auto|ac|battery) ;; *) echo "invalid PROFILE_MODE" >&2; exit 2 ;; esac
-case "$THERMAL_PROFILE" in ice|cool|balanced|perf) ;; *) echo "invalid THERMAL_PROFILE" >&2; exit 2 ;; esac
-case "$CPU_GOVERNOR" in schedutil|ondemand|conservative|powersave|performance) ;; *) echo "invalid CPU_GOVERNOR" >&2; exit 2 ;; esac
-for v in "$AC_A53_MAX" "$AC_A57_MAX" "$AC_GPU_MAX" "$BAT_A53_MAX" "$BAT_A57_MAX" "$BAT_GPU_MAX" "$SCREEN_OFF_SEC"; do
-    case "$v" in ''|*[!0-9]*) echo "invalid numeric value: $v" >&2; exit 2 ;; esac
-done
 case "$TOUCH_MODE" in multitouch|mouse) ;; *) echo "invalid TOUCH_MODE" >&2; exit 2 ;; esac
+for tp in "$AC_THERMAL_PROFILE" "$BAT_THERMAL_PROFILE"; do
+    case "$tp" in ice|cool|balanced|perf) ;; *) echo "invalid thermal profile: $tp" >&2; exit 2 ;; esac
+done
+for gv in "$AC_GOVERNOR" "$BAT_GOVERNOR"; do
+    case "$gv" in schedutil|ondemand|conservative|powersave|performance) ;; *) echo "invalid governor: $gv" >&2; exit 2 ;; esac
+done
 
-cat > /etc/sm-t810-power.conf <<EOF
+check_uint_range AC_A53_MAX "$AC_A53_MAX" 400000 1300000
+check_uint_range BAT_A53_MAX "$BAT_A53_MAX" 400000 1300000
+check_uint_range AC_A57_MAX "$AC_A57_MAX" 800000 1900000
+check_uint_range BAT_A57_MAX "$BAT_A57_MAX" 800000 1900000
+check_uint_range AC_GPU_MAX "$AC_GPU_MAX" 160000000 700000000
+check_uint_range BAT_GPU_MAX "$BAT_GPU_MAX" 160000000 700000000
+check_uint_range AC_BRIGHTNESS "$AC_BRIGHTNESS" 0 100
+check_uint_range BAT_BRIGHTNESS "$BAT_BRIGHTNESS" 0 100
+check_uint_range AC_SCREEN_OFF_SEC "$AC_SCREEN_OFF_SEC" 0 7200
+check_uint_range BAT_SCREEN_OFF_SEC "$BAT_SCREEN_OFF_SEC" 0 7200
+
+cat > "$CONFIG_FILE" <<EOF
 PROFILE_MODE="$PROFILE_MODE"
-THERMAL_PROFILE="$THERMAL_PROFILE"
-CPU_GOVERNOR="$CPU_GOVERNOR"
+THERMAL_PROFILE="$AC_THERMAL_PROFILE"
+CPU_GOVERNOR="$AC_GOVERNOR"
+AC_THERMAL_PROFILE="$AC_THERMAL_PROFILE"
+AC_GOVERNOR="$AC_GOVERNOR"
 AC_A53_MAX=$AC_A53_MAX
 AC_A57_MAX=$AC_A57_MAX
 AC_GPU_MAX=$AC_GPU_MAX
+AC_BRIGHTNESS=$AC_BRIGHTNESS
+AC_SCREEN_OFF_SEC=$AC_SCREEN_OFF_SEC
+BAT_THERMAL_PROFILE="$BAT_THERMAL_PROFILE"
+BAT_GOVERNOR="$BAT_GOVERNOR"
 BAT_A53_MAX=$BAT_A53_MAX
 BAT_A57_MAX=$BAT_A57_MAX
 BAT_GPU_MAX=$BAT_GPU_MAX
-SCREEN_OFF_SEC=$SCREEN_OFF_SEC
+BAT_BRIGHTNESS=$BAT_BRIGHTNESS
+BAT_SCREEN_OFF_SEC=$BAT_SCREEN_OFF_SEC
+SCREEN_OFF_SEC=$AC_SCREEN_OFF_SEC
 TOUCH_MODE="$TOUCH_MODE"
 EOF
-chmod 644 /etc/sm-t810-power.conf
+chmod 644 "$CONFIG_FILE"
 
-rm -f /run/sm-t810-power/mode
+rm -f /run/sm-t810-power/mode /run/sm-t810-power/last_mode
 
 if [ "$TOUCH_MODE" = "multitouch" ]; then
     systemctl disable --now t810-touch-mouse.service >/dev/null 2>&1 || true

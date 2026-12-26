@@ -3,50 +3,73 @@
 # on-screen keyboard helper.
 #
 # Profiles (defaults; overridable via /etc/sm-t810-power.conf):
-#   AC       : A53 1.3 GHz, A57 1.7 GHz, G3D 700 MHz
-#   battery  : A53 1.0 GHz, A57 1.2 GHz, G3D 420 MHz
+#   AC       : A53 1.3 GHz, A57 1.5 GHz, G3D 550 MHz, cool, schedutil
+#   battery  : A53 1.0 GHz, A57 1.2 GHz, G3D 420 MHz, cool, schedutil
 # Thermal profiles (max of atlas0/atlas1/apollo TMU zones, always < 95 C):
 #   ice      : 68 / 74 / 80 C (ultra cool)
-#   cool     : 75 / 82 / 88 C
-#   balanced : 82 / 88 / 92 C (default)
+#   cool     : 75 / 82 / 88 C (default)
+#   balanced : 82 / 88 / 92 C
 #   perf     : 86 / 91 / 94 C
 set -u
 
 CONFIG_FILE="/etc/sm-t810-power.conf"
 STATE_DIR="/run/sm-t810-power"
 MODE_FILE="$STATE_DIR/mode"
+LAST_MODE_FILE="$STATE_DIR/last_mode"
 THERMAL_FILE="$STATE_DIR/thermal"
 LOCK_FILE="/run/sm-t810-power.lock"
 
-# Defaults (Exynos 5433 20nm sweet spot: A57 1.7 GHz on AC, balanced thermal)
+# Defaults (Exynos 5433 20nm sweet spot with proven UV: -75/-75/-62.5 mV)
 PROFILE_MODE="auto"
-THERMAL_PROFILE="balanced"
+THERMAL_PROFILE="cool"
 CPU_GOVERNOR="schedutil"
+AC_THERMAL_PROFILE="cool"
+BAT_THERMAL_PROFILE="cool"
+AC_GOVERNOR="schedutil"
+BAT_GOVERNOR="schedutil"
 AC_A53_MAX=1300000
-AC_A57_MAX=1700000
-AC_GPU_MAX=700000000
+AC_A57_MAX=1500000
+AC_GPU_MAX=550000000
 BAT_A53_MAX=1000000
 BAT_A57_MAX=1200000
 BAT_GPU_MAX=420000000
+AC_BRIGHTNESS=0
+BAT_BRIGHTNESS=0
+AC_SCREEN_OFF_SEC=600
+BAT_SCREEN_OFF_SEC=180
 SCREEN_OFF_SEC=300
 TOUCH_MODE="multitouch"
 
 load_config() {
     PROFILE_MODE="auto"
-    THERMAL_PROFILE="balanced"
+    THERMAL_PROFILE="cool"
     CPU_GOVERNOR="schedutil"
+    AC_THERMAL_PROFILE=""
+    BAT_THERMAL_PROFILE=""
+    AC_GOVERNOR=""
+    BAT_GOVERNOR=""
     AC_A53_MAX=1300000
-    AC_A57_MAX=1700000
-    AC_GPU_MAX=700000000
+    AC_A57_MAX=1500000
+    AC_GPU_MAX=550000000
     BAT_A53_MAX=1000000
     BAT_A57_MAX=1200000
     BAT_GPU_MAX=420000000
+    AC_BRIGHTNESS=0
+    BAT_BRIGHTNESS=0
+    AC_SCREEN_OFF_SEC=""
+    BAT_SCREEN_OFF_SEC=""
     SCREEN_OFF_SEC=300
     TOUCH_MODE="multitouch"
     if [ -r "$CONFIG_FILE" ]; then
         # shellcheck disable=SC1090
         . "$CONFIG_FILE" 2>/dev/null || true
     fi
+    : "${AC_THERMAL_PROFILE:=${THERMAL_PROFILE:-cool}}"
+    : "${BAT_THERMAL_PROFILE:=${THERMAL_PROFILE:-cool}}"
+    : "${AC_GOVERNOR:=${CPU_GOVERNOR:-schedutil}}"
+    : "${BAT_GOVERNOR:=${CPU_GOVERNOR:-schedutil}}"
+    : "${AC_SCREEN_OFF_SEC:=${SCREEN_OFF_SEC:-600}}"
+    : "${BAT_SCREEN_OFF_SEC:=${SCREEN_OFF_SEC:-180}}"
 }
 load_config
 if [ -n "${SM_T810_USER:-}" ]; then
@@ -187,8 +210,8 @@ max_cpu_temp() {
 }
 
 thermal_tier_for() {
-    local temp="$1" prev="${2:-0}" tier=0 t1 t2 t3
-    case "${THERMAL_PROFILE:-balanced}" in
+    local temp="$1" prev="${2:-0}" prof="${3:-${THERMAL_PROFILE:-cool}}" tier=0 t1 t2 t3
+    case "$prof" in
         ice)  t1=68000; t2=74000; t3=80000 ;;
         cool) t1=75000; t2=82000; t3=88000 ;;
         perf) t1=86000; t2=91000; t3=94000 ;;
@@ -236,7 +259,7 @@ pick_freq() {
 }
 
 apply_cpufreq_policy() {
-    local policy="$1" a53_target="$2" a57_target="$3"
+    local policy="$1" a53_target="$2" a57_target="$3" req_gov="${4:-${CPU_GOVERNOR:-schedutil}}"
     local avail maxavail target pick curmin gov govs
     [ -d "$policy" ] || return 0
     [ -w "$policy/scaling_max_freq" ] || return 0
@@ -258,7 +281,7 @@ apply_cpufreq_policy() {
     pick="$(pick_freq "$avail" "$target" "$maxavail")"
 
     govs="$(cat "$policy/scaling_available_governors" 2>/dev/null || true)"
-    for gov in "${CPU_GOVERNOR:-schedutil}" schedutil ondemand conservative; do
+    for gov in "$req_gov" schedutil ondemand conservative; do
         case " $govs " in
             *" $gov "*)
                 if [ "$(cat "$policy/scaling_governor" 2>/dev/null)" != "$gov" ]; then
@@ -279,10 +302,10 @@ apply_cpufreq_policy() {
 }
 
 apply_cpufreq() {
-    local a53="$1" a57="$2" p
+    local a53="$1" a57="$2" gov="${3:-${CPU_GOVERNOR:-schedutil}}" p
     for p in /sys/devices/system/cpu/cpufreq/policy*; do
         [ -d "$p" ] || continue
-        apply_cpufreq_policy "$p" "$a53" "$a57"
+        apply_cpufreq_policy "$p" "$a53" "$a57" "$gov"
     done
 }
 
@@ -337,35 +360,64 @@ min_int() {
 
 # ---------------------------------------------------------------- apply profile
 
+restart_screen_idle() {
+    local uid runtime wd
+    [ -x /usr/local/bin/t810-screen-idle ] || return 0
+    uid="$(id -u "$TABLET_USER" 2>/dev/null || true)"
+    [ -n "$uid" ] || return 0
+    runtime="/run/user/$uid"
+    [ -d "$runtime" ] || return 0
+    wd=""
+    for f in "$runtime"/wayland-*; do
+        case "$f" in *.lock) continue ;; esac
+        [ -S "$f" ] && { wd="${f##*/}"; break; }
+    done
+    [ -n "$wd" ] || return 0
+    if command -v runuser >/dev/null 2>&1; then
+        setsid runuser -u "$TABLET_USER" -- env \
+            HOME="/home/$TABLET_USER" \
+            XDG_RUNTIME_DIR="$runtime" \
+            WAYLAND_DISPLAY="$wd" \
+            /usr/local/bin/t810-screen-idle >/dev/null 2>&1 < /dev/null &
+    fi
+}
+
 apply_once() {
-    local mode temp tier prev_tier a53 a57 gpu old_state new_state
+    local mode last_mode temp tier prev_tier a53 a57 gpu active_thermal active_gov target_bl old_state new_state
     load_config
     mkdir -p "$STATE_DIR" 2>/dev/null || true
     mode="$(effective_mode)"
+    last_mode="$(cat "$LAST_MODE_FILE" 2>/dev/null || true)"
+
+    if [ "$mode" = "ac" ]; then
+        a53="${AC_A53_MAX:-1300000}"
+        a57="${AC_A57_MAX:-1500000}"
+        gpu="${AC_GPU_MAX:-550000000}"
+        active_thermal="${AC_THERMAL_PROFILE:-cool}"
+        active_gov="${AC_GOVERNOR:-schedutil}"
+        target_bl="${AC_BRIGHTNESS:-0}"
+    else
+        a53="${BAT_A53_MAX:-1000000}"
+        a57="${BAT_A57_MAX:-1200000}"
+        gpu="${BAT_GPU_MAX:-420000000}"
+        active_thermal="${BAT_THERMAL_PROFILE:-cool}"
+        active_gov="${BAT_GOVERNOR:-schedutil}"
+        target_bl="${BAT_BRIGHTNESS:-0}"
+    fi
 
     if temp="$(max_cpu_temp)"; then
         prev_tier="$(read_uint "$THERMAL_FILE" || echo 0)"
-        tier="$(thermal_tier_for "$temp" "$prev_tier")"
+        tier="$(thermal_tier_for "$temp" "$prev_tier" "$active_thermal")"
         echo "$tier" > "$THERMAL_FILE" 2>/dev/null || true
         if [ "$tier" != "$prev_tier" ]; then
-            log "thermal tier $prev_tier -> $tier (${temp} mC)"
+            log "thermal tier $prev_tier -> $tier (${temp} mC, profile=$active_thermal)"
         fi
     else
         temp=0
         tier="$(read_uint "$THERMAL_FILE" || echo 0)"
     fi
 
-    if [ "$mode" = "ac" ]; then
-        a53="${AC_A53_MAX:-1300000}"
-        a57="${AC_A57_MAX:-1700000}"
-        gpu="${AC_GPU_MAX:-700000000}"
-    else
-        a53="${BAT_A53_MAX:-1000000}"
-        a57="${BAT_A57_MAX:-1200000}"
-        gpu="${BAT_GPU_MAX:-420000000}"
-    fi
-
-    case "${THERMAL_PROFILE:-balanced}:$tier" in
+    case "$active_thermal:$tier" in
         ice:1)
             a53="$(min_int "$a53" 1000000)"
             a57="$(min_int "$a57" 1000000)"
@@ -428,14 +480,26 @@ apply_once() {
             ;;
     esac
 
-    apply_cpufreq "$a53" "$a57"
+    apply_cpufreq "$a53" "$a57" "$active_gov"
     apply_gpu "$gpu"
 
-    new_state="$mode $temp $tier $a53 $a57 $gpu"
+    new_state="$mode $temp $tier $a53 $a57 $gpu $active_thermal $active_gov"
     old_state="$(cat "$STATE_DIR/state" 2>/dev/null || true)"
     if [ "$new_state" != "$old_state" ]; then
         echo "$new_state" > "$STATE_DIR/state" 2>/dev/null || true
-        log "state: mode=$mode temp=${temp}mC tier=$tier targets=A53:${a53} A57:${a57} G3D:${gpu}"
+        log "state: mode=$mode temp=${temp}mC tier=$tier thermal=$active_thermal gov=$active_gov targets=A53:${a53} A57:${a57} G3D:${gpu}"
+    fi
+
+    if [ "$mode" != "$last_mode" ]; then
+        echo "$mode" > "$LAST_MODE_FILE" 2>/dev/null || true
+        case "$target_bl" in
+            ''|*[!0-9]*) target_bl=0 ;;
+        esac
+        if [ "$target_bl" -ge 10 ] && [ "$target_bl" -le 100 ]; then
+            brightness_set_pct "$target_bl" >/dev/null 2>&1 || true
+            log "mode switch $last_mode -> $mode: auto-brightness ${target_bl}%"
+        fi
+        restart_screen_idle
     fi
 }
 
@@ -757,9 +821,16 @@ cmd_keyboard() {
 # ---------------------------------------------------------------- status
 
 cmd_status() {
-    local mode ov ac=no temp tier
+    local mode ov ac=no temp tier active_thermal active_gov
     ov="$(mode_override)"
     mode="$(effective_mode)"
+    if [ "$mode" = "ac" ]; then
+        active_thermal="${AC_THERMAL_PROFILE:-cool}"
+        active_gov="${AC_GOVERNOR:-schedutil}"
+    else
+        active_thermal="${BAT_THERMAL_PROFILE:-cool}"
+        active_gov="${BAT_GOVERNOR:-schedutil}"
+    fi
     if ac_online; then
         ac=yes
     elif ac="$(weak_usb_info)"; then
@@ -767,7 +838,7 @@ cmd_status() {
     else
         ac=no
     fi
-    echo "mode: $mode (override: $ov, thermal profile: ${THERMAL_PROFILE:-balanced}, AC online: $ac)"
+    echo "mode: $mode (override: $ov, thermal: $active_thermal, gov: $active_gov, AC online: $ac)"
     if temp="$(max_cpu_temp)"; then
         tier="$(read_uint "$THERMAL_FILE" || echo 0)"
         printf 'thermal: %.1f C (guard tier %s)\n' "$(awk -v t="$temp" 'BEGIN { print t/1000 }')" "$tier"
