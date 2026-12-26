@@ -68,37 +68,37 @@ GOV_OPTS = [
 ]
 
 A57_OPTS = [
-    ("800000", "0.8 GHz (850 mV — En Düşük)"),
-    ("900000", "0.9 GHz (850 mV — Ultra Tasarruf)"),
-    ("1000000", "1.0 GHz (862.5 mV — Çok Serin)"),
-    ("1200000", "1.2 GHz (912.5 mV — Önerilen Pil)"),
-    ("1400000", "1.4 GHz (962.5 mV — Serin-Hızlı)"),
-    ("1500000", "1.5 GHz (987.5 mV — Altın Denge)"),
-    ("1600000", "1.6 GHz (1025 mV — Yüksek)"),
-    ("1700000", "1.7 GHz (1075 mV — Güçlü)"),
-    ("1800000", "1.8 GHz (1112.5 mV — Sıcak)"),
-    ("1900000", "1.9 GHz (1150 mV — Maksimum)"),
+    ("800000", "0.8 GHz (862.5 mV — En Düşük)"),
+    ("900000", "0.9 GHz (875 mV — Ultra Tasarruf)"),
+    ("1000000", "1.0 GHz (875 mV — Çok Serin)"),
+    ("1200000", "1.2 GHz (925 mV — Önerilen Pil)"),
+    ("1400000", "1.4 GHz (975 mV — Serin-Hızlı)"),
+    ("1500000", "1.5 GHz (1000 mV — Altın Denge)"),
+    ("1600000", "1.6 GHz (1037.5 mV — Yüksek)"),
+    ("1700000", "1.7 GHz (1087.5 mV — Güçlü)"),
+    ("1800000", "1.8 GHz (1125 mV — Sıcak)"),
+    ("1900000", "1.9 GHz (1162.5 mV — Maksimum)"),
 ]
 
 A53_OPTS = [
-    ("600000", "0.6 GHz (787.5 mV — Ultra Tasarruf)"),
-    ("800000", "0.8 GHz (850 mV — Çok Serin)"),
-    ("900000", "0.9 GHz (875 mV — Tasarruf)"),
-    ("1000000", "1.0 GHz (937.5 mV — Önerilen Pil)"),
-    ("1100000", "1.1 GHz (975 mV — Dengeli)"),
-    ("1200000", "1.2 GHz (1012.5 mV — Hızlı)"),
-    ("1300000", "1.3 GHz (1062.5 mV — Maksimum)"),
+    ("600000", "0.6 GHz (800 mV — Ultra Tasarruf)"),
+    ("800000", "0.8 GHz (862.5 mV — Çok Serin)"),
+    ("900000", "0.9 GHz (887.5 mV — Tasarruf)"),
+    ("1000000", "1.0 GHz (950 mV — Önerilen Pil)"),
+    ("1100000", "1.1 GHz (987.5 mV — Dengeli)"),
+    ("1200000", "1.2 GHz (1025 mV — Hızlı)"),
+    ("1300000", "1.3 GHz (1075 mV — Maksimum)"),
 ]
 
 GPU_OPTS = [
     ("160000000", "160 MHz (800 mV Taban)"),
     ("266000000", "266 MHz (800 mV Taban)"),
     ("350000000", "350 MHz (800 mV Taban)"),
-    ("420000000", "420 MHz (800 mV Taban — Bedava Hız)"),
-    ("500000000", "500 MHz (825 mV — Serin-Akıcı)"),
-    ("550000000", "550 MHz (862.5 mV — Altın Denge)"),
-    ("600000000", "600 MHz (912.5 mV — Yüksek)"),
-    ("700000000", "700 MHz (1000 mV — Maksimum)"),
+    ("420000000", "420 MHz (812.5 mV — Bedava Hız)"),
+    ("500000000", "500 MHz (837.5 mV — Serin-Akıcı)"),
+    ("550000000", "550 MHz (875 mV — Altın Denge)"),
+    ("600000000", "600 MHz (925 mV — Yüksek)"),
+    ("700000000", "700 MHz (1012.5 mV — Maksimum)"),
 ]
 
 AUTO_BL_OPTS = [
@@ -257,7 +257,7 @@ class ControlWindow(Gtk.Window):
         self.add(outer)
 
         header = Gtk.Label()
-        header.set_markup("<big><b>SM-T810 Kontrol Merkezi</b></big>  <small>(UV: A53 −75 / A57 −75 / GPU −62.5 mV)</small>")
+        header.set_markup("<big><b>SM-T810 Kontrol Merkezi</b></big>  <small>(UV: A53 −62.5 / A57 −62.5 / GPU −50 mV)</small>")
         header.set_halign(Gtk.Align.START)
         outer.pack_start(header, False, False, 0)
 
@@ -606,7 +606,15 @@ class ControlWindow(Gtk.Window):
         parts = read_text("/run/sm-t810-power/state", "").split()
         mode = parts[0] if parts else "?"
         prof = parts[6] if len(parts) >= 7 else ""
-        mode_tr = "Priz (AC)" if mode == "ac" else ("Pil (Eco)" if mode == "battery" else mode)
+        chg_on = read_text("/sys/class/power_supply/sm5703-charger/online", "0")
+        if mode == "ac":
+            mode_tr = "Priz (AC)"
+        elif mode == "battery" and chg_on == "1" and ilim_ua.isdigit():
+            mode_tr = f"Pil (Zayıf USB {int(ilim_ua)//1000} mA)"
+        elif mode == "battery":
+            mode_tr = "Pil (Eco)"
+        else:
+            mode_tr = mode
         prof_tr = THERMAL_LABELS.get(prof, prof) if prof else "—"
         self.lbl_guard.set_text(f"{mode_tr}  |  Termal: {prof_tr} (Kademe {tier})")
 

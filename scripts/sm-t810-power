@@ -104,6 +104,17 @@ read_uint() {
 
 # ---------------------------------------------------------------- power / mode
 
+extcon_is_dcp() {
+    local e
+    for e in /sys/class/extcon/*; do
+        [ -r "$e/state" ] || continue
+        if grep -q '^DCP=1$' "$e/state" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 ac_online() {
     local ps type online status ilim
     for ps in /sys/class/power_supply/*; do
@@ -114,8 +125,11 @@ ac_online() {
         case "$type" in
             Mains|USB|USB_C|USB_PD|Wireless)
                 if [ "$online" = "1" ]; then
+                    if extcon_is_dcp; then
+                        return 0
+                    fi
                     ilim="$(read_uint "$ps/input_current_limit" || echo 0)"
-                    # Weak PC USB (<= 1000 mA) cannot sustain full 1.7 GHz AC load without draining battery.
+                    # Weak PC USB (< 1400 mA, non-DCP) cannot sustain full AC load without draining battery.
                     if [ "$ilim" -gt 0 ] && [ "$ilim" -lt 1400000 ]; then
                         return 1
                     fi
@@ -134,6 +148,9 @@ ac_online() {
 
 weak_usb_info() {
     local ps type online ilim
+    if extcon_is_dcp; then
+        return 1
+    fi
     for ps in /sys/class/power_supply/*; do
         [ -d "$ps" ] || continue
         type="$(cat "$ps/type" 2>/dev/null || true)"
