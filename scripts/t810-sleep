@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# t810-sleep: safe s2idle (freeze) suspend/resume helper for SM-T810.
+# Wakes cleanly on gpio-keys (Power/Home/Volume) or rtc0 wakealarm.
+set -euo pipefail
+
+LOCK="/run/t810-sleep.lock"
+STAMP="/run/t810-sleep.last"
+BL_DIR="/sys/class/backlight/ana38401-bl"
+BL_CUR="$BL_DIR/brightness"
+BL_MAX="$BL_DIR/max_brightness"
+TABLET_USER="HknALT"
+id -u "$TABLET_USER" >/dev/null 2>&1 || TABLET_USER="tablet"
+
+exec 9>"$LOCK"
+flock -n 9 || exit 0
+
+now="$(date +%s)"
+if [ -r "$STAMP" ]; then
+    last="$(cat "$STAMP" 2>/dev/null || echo 0)"
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    if [ $((now - last)) -lt 2 ]; then
+        exit 0
+    fi
+fi
+
+find_wayland_env() {
+    local u uid runtime s wd
+    for u in HknALT tablet _greetd; do
+        uid="$(id -u "$u" 2>/dev/null || true)"
+        [ -n "$uid" ] || continue
+        runtime="/run/user/$uid"
+        [ -d "$runtime" ] || continue
+        for s in "$runtime"/wayland-*; do
+            case "$s" in *.lock) continue ;; esac
+            if [ -S "$s" ]; then
+                wd="${s##*/}"
+                echo "$u $runtime $wd"
+                return 0
+            fi
+        done
+    done
+    for runtime in /run/user/*; do
+        [ -d "$runtime" ] || continue
+        uid="${runtime##*/}"
+        u="$(getent passwd "$uid" | cut -d: -f1 || true)"
+        [ -n "$u" ] || continue
+        for s in "$runtime"/wayland-*; do
+            case "$s" in *.lock) continue ;; esac
+            if [ -S "$s" ]; then
+                wd="${s##*/}"
+                echo "$u $runtime $wd"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+saved_bl=191
+if [ -r "$BL_CUR" ]; then
+    cur="$(cat "$BL_CUR" 2>/dev/null || echo 191)"
+    case "$cur" in ''|*[!0-9]*) cur=191 ;; esac
+    if [ "$cur" -ge 20 ]; then
+        saved_bl="$cur"
+    fi
+fi
+if [ "$saved_bl" -lt 60 ]; then
+    saved_bl=60
+fi
+
+logger -t t810-sleep "entering s2idle (saved_bl=$saved_bl)"
+
+wenv="$(find_wayland_env || true)"
+if [ -n "$wenv" ]; then
+    read -r wuser rt wd <<< "$wenv"
+    runuser -u "$wuser" -- env XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY="$wd" \
+        wlopm --off DSI-1 >/dev/null 2>&1 || true
+fi
+[ -w "$BL_CUR" ] && echo 0 > "$BL_CUR" 2>/dev/null || true
+
+# Cleanly tear down BCM43562 + Exynos PCIe before s2idle so resume never hits vendor 0xffff
+pcie_unbound=0
+modprobe -r brcmfmac_wcc brcmfmac 2>/dev/null || true
+if [ -e /sys/bus/platform/drivers/exynos-pcie/15700000.pcie ]; then
+    if echo 15700000.pcie > /sys/bus/platform/drivers/exynos-pcie/unbind 2>/dev/null; then
+        pcie_unbound=1
+    fi
+fi
+
+sync
+echo freeze > /sys/power/state || true
+
+date +%s > "$STAMP" 2>/dev/null || true
+logger -t t810-sleep "resumed from s2idle (restoring bl=$saved_bl)"
+
+if [ -n "$wenv" ]; then
+    read -r wuser rt wd <<< "$wenv"
+    runuser -u "$wuser" -- env XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY="$wd" \
+        wlopm --on DSI-1 >/dev/null 2>&1 || true
+fi
+max_bl="$(cat "$BL_MAX" 2>/dev/null || echo 255)"
+[ "$saved_bl" -gt "$max_bl" ] && saved_bl="$max_bl"
+[ -w "$BL_CUR" ] && echo "$saved_bl" > "$BL_CUR" 2>/dev/null || true
+
+# Rebind Exynos PCIe and reload brcmfmac in background so display wakes instantaneously
+(
+    if [ "$pcie_unbound" = "1" ] || [ ! -e /sys/bus/platform/drivers/exynos-pcie/15700000.pcie ]; then
+        sleep 0.5
+        echo 15700000.pcie > /sys/bus/platform/drivers/exynos-pcie/bind 2>/dev/null || true
+        sleep 0.5
+    fi
+    for f in /sys/bus/pci/devices/0000:01:00.0/link/*aspm* /sys/bus/pci/devices/0000:01:00.0/link/clkpm; do
+        [ -e "$f" ] && echo 0 > "$f" 2>/dev/null || true
+    done
+    [ -e /sys/module/pcie_aspm/parameters/policy ] && echo performance > /sys/module/pcie_aspm/parameters/policy 2>/dev/null || true
+    modprobe brcmfmac 2>/dev/null || true
+    logger -t t810-sleep "wifi pcie recovery complete"
+) </dev/null >/dev/null 2>&1 &

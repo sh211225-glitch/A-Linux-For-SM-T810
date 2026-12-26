@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""t810-autobrightness: smooth ambient light sensor daemon using CS5032 IIO."""
+import os
+import sys
+import time
+from collections import deque
+
+CONFIG_FILE = "/etc/sm-t810-power.conf"
+BL_DIR = "/sys/class/backlight/ana38401-bl"
+BL_CUR = os.path.join(BL_DIR, "brightness")
+BL_MAX = os.path.join(BL_DIR, "max_brightness")
+
+
+def read_text(path, default=""):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def is_enabled():
+    if not os.path.exists(CONFIG_FILE):
+        return False
+    for line in read_text(CONFIG_FILE).splitlines():
+        line = line.strip()
+        if line.startswith("AUTO_BRIGHTNESS="):
+            val = line.split("=", 1)[1].strip().strip('"').strip("'")
+            return val == "1"
+    return False
+
+
+def find_als():
+    base = "/sys/bus/iio/devices"
+    if not os.path.isdir(base):
+        return None
+    for name in sorted(os.listdir(base)):
+        if not name.startswith("iio:device"):
+            continue
+        p = os.path.join(base, name)
+        dev_name = read_text(os.path.join(p, "name")).lower()
+        if "cs5032" in dev_name or os.path.exists(os.path.join(p, "in_illuminance_raw")):
+            return p
+    return None
+
+
+def read_lux(als_dir):
+    raw_s = read_text(os.path.join(als_dir, "in_illuminance_raw"))
+    scale_s = read_text(os.path.join(als_dir, "in_illuminance_scale"), "1")
+    try:
+        return max(0.0, float(raw_s) * float(scale_s))
+    except ValueError:
+        return None
+
+
+def lux_to_pct(lux):
+    if lux <= 5:
+        return 20
+    if lux <= 25:
+        return 35
+    if lux <= 80:
+        return 50
+    if lux <= 200:
+        return 68
+    if lux <= 500:
+        return 82
+    return 100
+
+
+def main():
+    samples = deque(maxlen=3)
+    last_written_pct = None
+    als_dir = find_als()
+
+    while True:
+        if not is_enabled():
+            time.sleep(3)
+            continue
+
+        if not als_dir or not os.path.isdir(als_dir):
+            als_dir = find_als()
+            if not als_dir:
+                time.sleep(3)
+                continue
+
+        cur_bl_s = read_text(BL_CUR, "0")
+        max_bl_s = read_text(BL_MAX, "255")
+        try:
+            cur_bl = int(cur_bl_s)
+            max_bl = max(1, int(max_bl_s))
+        except ValueError:
+            time.sleep(2)
+            continue
+
+        # Never fight screen blanking / sleep
+        if cur_bl == 0:
+            time.sleep(1.5)
+            continue
+
+        lux = read_lux(als_dir)
+        if lux is None:
+            time.sleep(2)
+            continue
+
+        samples.append(lux)
+        avg_lux = sum(samples) / len(samples)
+        target_pct = max(18, min(100, lux_to_pct(avg_lux)))
+        cur_pct = int(round(cur_bl * 100.0 / max_bl))
+
+        if last_written_pct is None or abs(target_pct - cur_pct) >= 6:
+            if target_pct != cur_pct:
+                val = max(1, min(max_bl, int(round(max_bl * target_pct / 100.0))))
+                try:
+                    with open(BL_CUR, "w", encoding="utf-8") as f:
+                        f.write(f"{val}\n")
+                    last_written_pct = target_pct
+                except OSError:
+                    pass
+        time.sleep(1.5)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

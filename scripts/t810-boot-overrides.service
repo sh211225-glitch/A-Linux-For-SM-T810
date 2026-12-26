@@ -1,0 +1,13 @@
+[Unit]
+Description=SM-T810 post-initramfs persistent script overrides
+Before=greetd.service
+DefaultDependencies=no
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '[ -x /usr/local/bin/t810-autorotate-dyn ] && cp -f /usr/local/bin/t810-autorotate-dyn /usr/local/bin/t810-autorotate && chmod 755 /usr/local/bin/t810-autorotate; [ -e /sys/module/pcie_aspm/parameters/policy ] && echo performance > /sys/module/pcie_aspm/parameters/policy 2>/dev/null || true; for f in /sys/bus/pci/devices/0000:01:00.0/link/*aspm* /sys/bus/pci/devices/0000:01:00.0/link/clkpm; do [ -e "$f" ] && echo 0 > "$f" 2>/dev/null || true; done; true'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

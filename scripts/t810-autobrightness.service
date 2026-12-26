@@ -1,0 +1,12 @@
+[Unit]
+Description=SM-T810 CS5032 automatic brightness daemon
+After=local-fs.target systemd-udev-trigger.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/t810-autobrightness
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

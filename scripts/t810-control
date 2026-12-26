@@ -16,6 +16,8 @@ POWER_BIN = "/usr/local/bin/sm-t810-power-fullghz"
 APPLY_HELPER = "/usr/local/bin/t810-apply-config"
 BRIGHTNESS_BIN = "/usr/local/bin/t810-brightness"
 SCREEN_IDLE_BIN = "/usr/local/bin/t810-screen-idle"
+AUTOROTATE_BIN = "/usr/local/bin/t810-autorotate-dyn"
+SLEEP_BIN = "/usr/local/bin/t810-sleep"
 
 DEFAULTS = {
     "PROFILE_MODE": "auto",
@@ -36,6 +38,7 @@ DEFAULTS = {
     "BAT_BRIGHTNESS": "0",
     "BAT_SCREEN_OFF_SEC": "180",
     "SCREEN_OFF_SEC": "300",
+    "AUTO_BRIGHTNESS": "0",
     "TOUCH_MODE": "multitouch",
 }
 
@@ -124,6 +127,11 @@ SCREEN_OFF_OPTS = [
 TOUCH_OPTS = [
     ("multitouch", "Doğal 10 Parmak + Basılı Tut Sağ-Tık & Çift Tık (Önerilen)"),
     ("mouse", "Tek Parmak Fare Modu (Eski Mod)"),
+]
+
+ALS_OPTS = [
+    ("0", "Kapalı (Elle parlaklık)"),
+    ("1", "Açık (CS5032 Işık Sensörü)"),
 ]
 
 
@@ -217,6 +225,25 @@ def get_combo_val(combo, fallback):
 
 def set_combo_val(combo, val):
     combo.set_active_id(str(val))
+
+
+def read_als_lux():
+    base = "/sys/bus/iio/devices"
+    if not os.path.isdir(base):
+        return None
+    for name in sorted(os.listdir(base)):
+        if not name.startswith("iio:device"):
+            continue
+        p = os.path.join(base, name)
+        dev_name = read_text(os.path.join(p, "name")).lower()
+        if "cs5032" in dev_name or os.path.exists(os.path.join(p, "in_illuminance_raw")):
+            raw_s = read_text(os.path.join(p, "in_illuminance_raw"))
+            scale_s = read_text(os.path.join(p, "in_illuminance_scale"), "1")
+            try:
+                return int(round(float(raw_s) * float(scale_s)))
+            except ValueError:
+                return None
+    return None
 
 
 def read_extcon_cable():
@@ -429,19 +456,24 @@ class ControlWindow(Gtk.Window):
         self.scale_bl.set_hexpand(True)
         self.scale_bl.set_value(self._current_brightness())
         self.scale_bl.connect("value-changed", self.on_brightness_changed)
+        self.cmb_als = make_combo(ALS_OPTS, self.cfg["AUTO_BRIGHTNESS"])
         self.cmb_touch = make_combo(TOUCH_OPTS, self.cfg["TOUCH_MODE"])
 
         self._add_ctrl_row(grid, 0, "Güç Profili Modu:", self.cmb_profile)
         self._add_ctrl_row(grid, 1, "Anlık Parlaklık (%):", self.scale_bl)
-        self._add_ctrl_row(grid, 2, "Dokunmatik Modu:", self.cmb_touch)
+        self._add_ctrl_row(grid, 2, "Otomatik Parlaklık:", self.cmb_als)
+        self._add_ctrl_row(grid, 3, "Dokunmatik Modu:", self.cmb_touch)
 
         quick_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        btn_off = Gtk.Button(label="Ekranı Şimdi Kapat")
+        btn_sleep = Gtk.Button(label="Uykuya Geç")
+        btn_sleep.connect("clicked", self.on_sleep_now)
+        btn_off = Gtk.Button(label="Ekranı Kapat")
         btn_off.connect("clicked", self.on_screen_off_now)
         btn_kbd = Gtk.Button(label="Ekran Klavyesi")
         btn_kbd.connect("clicked", self.on_toggle_kbd)
         btn_rot = Gtk.Button(label="Oto-Döndürme")
         btn_rot.connect("clicked", self.on_toggle_autorotate)
+        quick_row.pack_start(btn_sleep, True, True, 0)
         quick_row.pack_start(btn_off, True, True, 0)
         quick_row.pack_start(btn_kbd, True, True, 0)
         quick_row.pack_start(btn_rot, True, True, 0)
@@ -505,6 +537,10 @@ class ControlWindow(Gtk.Window):
         pct = int(round(scale.get_value()))
         subprocess.Popen([BRIGHTNESS_BIN, "set", str(pct)])
 
+    def on_sleep_now(self, _btn):
+        self.lbl_status.set_text("Uykuya (s2idle) geçiliyor...")
+        subprocess.Popen(["sudo", "-n", SLEEP_BIN])
+
     def on_screen_off_now(self, _btn):
         self.lbl_status.set_text("Ekran 1 saniye içinde kapanıyor...")
         subprocess.Popen(["sh", "-c", "sleep 1; wlopm --off DSI-1 >/dev/null 2>&1 || true"])
@@ -518,7 +554,7 @@ class ControlWindow(Gtk.Window):
             subprocess.call(["pkill", "-u", str(os.getuid()), "-f", "t810-autorotate"])
             self.lbl_status.set_text("Otomatik döndürme kapatıldı.")
         else:
-            subprocess.Popen(["/usr/local/bin/t810-autorotate"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen([AUTOROTATE_BIN], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.lbl_status.set_text("Otomatik döndürme açıldı.")
 
     def on_apply(self, _btn):
@@ -539,6 +575,7 @@ class ControlWindow(Gtk.Window):
             f"BAT_GPU_MAX={get_combo_val(self.bat_ctrls['GPU_MAX'], '420000000')}",
             f"BAT_BRIGHTNESS={get_combo_val(self.bat_ctrls['BRIGHTNESS'], '0')}",
             f"BAT_SCREEN_OFF_SEC={get_combo_val(self.bat_ctrls['SCREEN_OFF_SEC'], '180')}",
+            f"AUTO_BRIGHTNESS={get_combo_val(self.cmb_als, '0')}",
         ]
         res = subprocess.run(["sudo", "-n", APPLY_HELPER] + kv, capture_output=True, text=True)
         if res.returncode != 0:
@@ -616,7 +653,9 @@ class ControlWindow(Gtk.Window):
         else:
             mode_tr = mode
         prof_tr = THERMAL_LABELS.get(prof, prof) if prof else "—"
-        self.lbl_guard.set_text(f"{mode_tr}  |  Termal: {prof_tr} (Kademe {tier})")
+        lux = read_als_lux()
+        lux_str = f"  |  Işık: {lux} lux" if lux is not None else ""
+        self.lbl_guard.set_text(f"{mode_tr}  |  Termal: {prof_tr} (Kademe {tier}){lux_str}")
 
         ccc = read_text("/sys/class/power_supply/sm5703-charger/constant_charge_current", "")
         ccv = read_text("/sys/class/power_supply/sm5703-charger/constant_charge_voltage", "")

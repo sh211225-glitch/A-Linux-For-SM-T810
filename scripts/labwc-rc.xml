@@ -11,4 +11,22 @@
       <pointerSpeed>0</pointerSpeed>
     </device>
   </libinput>
+  <keyboard>
+    <default />
+    <keybind key="XF86AudioRaiseVolume">
+      <action name="Execute" command="/usr/local/bin/sm-t810-power-fullghz volume up 5" />
+    </keybind>
+    <keybind key="XF86AudioLowerVolume">
+      <action name="Execute" command="/usr/local/bin/sm-t810-power-fullghz volume down 5" />
+    </keybind>
+    <keybind key="XF86HomePage">
+      <action name="ToggleShowDesktop" />
+    </keybind>
+    <keybind key="XF86PowerOff">
+      <action name="Execute" command="sudo -n /usr/local/bin/t810-sleep" />
+    </keybind>
+    <keybind key="XF86LaunchA">
+      <action name="NextWindow" />
+    </keybind>
+  </keyboard>
 </labwc_config>
